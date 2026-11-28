@@ -818,7 +818,8 @@ class WorkspaceSwitchMenu {
         this._settings = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
         this._track(this._settings, 'changed::workspace-names', () => this._gnomeChanged());
         this._syncLabel();
-        Main.panel.addToStatusArea('workspace-switches', this._button);
+        // Left of the top bar, right after Activities.
+        Main.panel.addToStatusArea('workspace-switches', this._button, 1, 'left');
     }
 
     setVisible(visible) {
@@ -1212,11 +1213,14 @@ class WorkspaceSwitchMenu {
             job.done = index + 1;
         }
         this._job = null;
-        this._summary = errors.length ? errors.join(' ') : 'Workspaces updated.';
+        // A clean run closes the dialog; problems keep it open with the summary.
+        this._summary = errors.join(' ');
         // The warning icon stays until the user has seen the summary.
         this._lastError = this._manage?.open ? '' : errors.join(' ');
         if (this._manage)
             this._manage.fill.scale_x = 1;
+        if (!errors.length)
+            this._hideManage();
         this._syncAll();
         this._loadList({reset: true});
     }
@@ -1236,7 +1240,7 @@ class WorkspaceSwitchMenu {
                 return;
             manage.open = true;
         }
-        // The last summary stays until the next Apply; seeing it clears the warning icon.
+        // A problem summary stays until the next Apply; seeing it clears the warning icon.
         this._lastError = '';
         this._syncAll();
         this._loadList();

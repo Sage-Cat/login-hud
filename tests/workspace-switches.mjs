@@ -170,7 +170,10 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0} = {}) {
         Meta: {prefs_get_workspace_name: index => gnome.names[index]},
         Shell: {WindowTracker: {get_default: () => ({get_window_app: win => app(win.appId)})}},
         global: {workspace_manager: manager, get_current_time: () => 4242},
-        Main: {sessionMode: session, panel: {addToStatusArea(name, button) { statusArea[name] = button; }}},
+        Main: {sessionMode: session, panel: {addToStatusArea(name, button, position, box) {
+            statusArea[name] = button;
+            button.placement = {position, box};
+        }}},
         St: {
             Widget: Actor, Icon: Actor, Label: Actor, BoxLayout: Actor, ScrollView: Actor, Button: Actor,
             PolicyType: {},
@@ -528,17 +531,28 @@ test('Apply runs offs then ons in order with progress, continuing after a failur
     assert.match(f.manageView.message.text, /incomplete/);
 });
 
-test('successful Apply reports an update and clears the error icon', async () => {
+test('a successful Apply closes the dialog and clears the error icon', async () => {
     const f = fixture();
     const v = await f.openManage(SAMPLE);
     v.rows[2].button.emit('clicked');
     v.apply.action();
     f.requests[1].reply(0, '', '');
     await settled();
-    assert.equal(v.message.text, 'Workspaces updated.');
+    assert.equal(f.dialog.isOpen, false);
+    assert.equal(v.message.visible, false);
     await f.report([...SAMPLE.slice(0, 2), state('Charlie', 'on')]);
     assert.equal(f.icon.visible, false);
     assert.equal(f.manageView.apply.reactive, false);
+    // Opening it again shows no stale summary.
+    f.manage.emit('activate');
+    await f.report([...SAMPLE.slice(0, 2), state('Charlie', 'on')]);
+    assert.equal(f.dialog.isOpen, true);
+    assert.equal(f.manageView.message.visible, false);
+});
+
+test('the workspace button sits on the left of the top bar after Activities', () => {
+    const f = fixture();
+    assert.deepEqual(plainJson(f.button.placement), {position: 1, box: 'left'});
 });
 
 test('Close hides the dialog while the queue continues and Manage shows the same progress', async () => {
@@ -771,6 +785,6 @@ test('a locked session pauses the queue before the next step and resumes after u
     assert.deepEqual(f.requests[2].argv.slice(-3), ['on', '--', 'Charlie']);
     f.requests[2].reply(0, '', '');
     await settled();
-    assert.equal(v.message.text, 'Workspaces updated.');
+    assert.equal(f.dialog.isOpen, false);
     f.switches.destroy();
 });
