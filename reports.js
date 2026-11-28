@@ -34,15 +34,52 @@ function normalizeWorkspaceList(value) {
 
     const names = new Set();
     const workspaces = value.workspaces.map(workspace => {
-        const {name, state, target, detail} = workspace ?? {};
+        const {name, state, target, detail, primary} = workspace ?? {};
         if (typeof name !== 'string' || !name.trim() || /[\p{Cc}\p{Bidi_Control}]/u.test(name) ||
             names.has(name) || !['on', 'off', 'partial'].includes(state) ||
-            (target !== undefined && !['on', 'off'].includes(target)))
+            (target !== undefined && !['on', 'off'].includes(target)) ||
+            (primary !== undefined && typeof primary !== 'boolean'))
             throw new Error('Workspace State returned an invalid workspace row.');
         names.add(name);
-        return {name, state, target, detail: workspaceMessage(detail)};
+        return {name, state, target, detail: workspaceMessage(detail), primary: primary === true};
     });
     return {workspaces, busy: value.busy === true};
+}
+
+// The flagged row is primary; without a flag the first row is, but only while it is on.
+function primaryWorkspace(workspaces) {
+    const flagged = workspaces.find(workspace => workspace.primary);
+    if (flagged)
+        return flagged;
+    return workspaces[0]?.state === 'on' ? workspaces[0] : undefined;
+}
+
+function defaultDesired(workspace, isPrimary = false) {
+    if (isPrimary)
+        return workspace.state === 'on';
+    return workspace.state === 'partial' ? workspace.target !== 'off' : workspace.state === 'on';
+}
+
+// Turn the dialog's wanted states into ordered steps: every off, then every on.
+// A partial row always needs a step. The primary workspace is never changed on
+// its own: it only turns on when the user explicitly asks for it.
+function workspaceChanges(workspaces, desired) {
+    const primary = primaryWorkspace(workspaces);
+    const off = [];
+    const on = [];
+    for (const workspace of workspaces) {
+        if (workspace === primary) {
+            if (workspace.state !== 'on' && desired.get(workspace.name) === true)
+                on.push({target: 'on', name: workspace.name});
+            continue;
+        }
+        const wanted = desired.get(workspace.name) ?? defaultDesired(workspace);
+        if (wanted && workspace.state !== 'on')
+            on.push({target: 'on', name: workspace.name});
+        else if (!wanted && workspace.state !== 'off')
+            off.push({target: 'off', name: workspace.name});
+    }
+    return [...off, ...on];
 }
 
 function fraction(value) {
@@ -437,5 +474,5 @@ export {
     normaliseStatus, elapsedSince, displayState, eventTime, stateIcon,
     overallFraction, normalizeAlerts, safeGcName, gcTimestamp,
     normalizeGcProfiles, gcProfilePresentation, gcEventTime, hudBounds,
-    normalizeWorkspaceList, workspaceMessage,
+    normalizeWorkspaceList, workspaceMessage, primaryWorkspace, defaultDesired, workspaceChanges,
 };

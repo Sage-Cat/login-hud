@@ -102,6 +102,12 @@ assert.match(
     'only startup status may make the HUD visible'
 );
 
+assert.doesNotMatch(source, /view-grid-symbolic/, 'the grid button was replaced by the workspace-name indicator');
+assert.match(source, /_disconnectAll\(this\._signals\);\s*this\._disconnectAll\(this\._windowSignals\);/,
+    'destroying the workspace indicator must disconnect every GNOME and window signal');
+assert.match(source, /_onMenuKey[\s\S]*?_switchAfterClose\(digit\)/, 'digit keys must switch workspaces');
+assert.match(source, /action: \(\) => this\._apply\(\)/, 'workspace changes must run only from Apply');
+
 // The headless-Shell harness lives in workspace-state and is updated together
 // with it; it is not evidence about this checkout until it is run against it.
 // Deferred actor cleanup ordering is exercised by enable-lifecycle.mjs.

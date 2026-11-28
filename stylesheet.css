@@ -337,10 +337,97 @@
     background-color: rgba(190, 77, 52, 0.88);
 }
 
-.workspace-switch-list {
-    max-height: 24em;
+.workspace-indicator-label {
+    max-width: 14em;
 }
 
-.workspace-switch-message StLabel {
-    max-width: 25em;
+.workspace-indicator-icon {
+    margin-right: 4px;
+}
+
+.workspace-menu-row {
+    min-width: 16em;
+    spacing: 8px;
+    border-radius: 8px;
+}
+
+.workspace-menu-current {
+    background-color: rgba(127, 127, 127, 0.22);
+}
+
+.workspace-menu-badge {
+    min-width: 1.4em;
+    padding: 0 4px;
+    border-radius: 6px;
+    text-align: center;
+    font-size: 9pt;
+    color: rgba(128, 128, 128, 0.95);
+    background-color: rgba(128, 128, 128, 0.18);
+}
+
+.workspace-menu-badge-current {
+    color: #ffffff;
+    background-color: #e95420;
+}
+
+.workspace-menu-name-current {
+    font-weight: bold;
+}
+
+.workspace-menu-apps {
+    spacing: 4px;
+}
+
+.workspace-menu-more {
+    font-size: 9pt;
+    color: rgba(128, 128, 128, 0.95);
+}
+
+.workspace-manage-dialog {
+    min-width: 24em;
+}
+
+.workspace-manage-title {
+    font-weight: bold;
+    font-size: 14pt;
+    margin-bottom: 8px;
+}
+
+.workspace-manage-message,
+.workspace-manage-detail {
+    max-width: 24em;
+    font-size: 9pt;
+}
+
+.workspace-manage-scroll {
+    max-height: 28em;
+}
+
+.workspace-manage-row {
+    spacing: 12px;
+    padding: 6px 4px;
+}
+
+.workspace-manage-partial {
+    margin-left: 8px;
+    font-size: 9pt;
+    color: rgba(128, 128, 128, 0.95);
+}
+
+.workspace-manage-progress-label {
+    margin-top: 8px;
+    font-size: 9pt;
+}
+
+.workspace-manage-progress-track {
+    margin-top: 4px;
+    height: 7px;
+    border-radius: 4px;
+    background-color: rgba(128, 128, 128, 0.25);
+}
+
+.workspace-manage-progress-fill {
+    height: 7px;
+    border-radius: 4px;
+    background-color: #e95420;
 }

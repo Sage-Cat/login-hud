@@ -4,11 +4,14 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Clutter from 'gi://Clutter';
+import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {BUILD_REVISION} from './buildInfo.js';
 import {LoginHud} from './hudView.js';
@@ -18,7 +21,7 @@ import {
     TERMINAL_STATES, GC_MAX_STATUS_BYTES, STALE_STARTUP_PRESENTATION_MS,
     normaliseStatus, normalizeAlerts, normalizeGcProfiles,
     startupRestorationTerminal, sameOperationContext,
-    normalizeWorkspaceList, workspaceMessage,
+    normalizeWorkspaceList, workspaceMessage, primaryWorkspace, defaultDesired, workspaceChanges,
 } from './reports.js';
 
 export default class LoginHudExtension extends Extension {
@@ -764,66 +767,280 @@ export default class LoginHudExtension extends Extension {
     }
 }
 
+const WORKSPACE_ICON_LIMIT = 4;
+const WORKSPACE_SCROLL_INTERVAL_MS = 200;
+const WORKSPACE_BUSY_LIMIT_US = 10 * 60 * 1000000;
+
 class WorkspaceSwitchMenu {
     install() {
-        this._workspaces = [];
-        this._rows = new class extends PopupMenu.PopupMenuSection {
-            itemActivated() {
-                // Keep the menu open while a workspace transition is verified.
-            }
-        }();
-        const scrollView = new St.ScrollView({
-            child: this._rows.box,
-            style_class: 'workspace-switch-list',
-            hscrollbar_policy: St.PolicyType.NEVER,
-            vscrollbar_policy: St.PolicyType.AUTOMATIC,
-        });
-        this._rows.actor = scrollView;
-        scrollView._delegate = this._rows;
+        this._rowsData = [];
+        this._desired = new Map();
+        this._touched = new Set();
+        this._idleIds = new Set();
+        this._signals = [];
+        this._windowSignals = [];
+        this._job = null;
+        this._summary = '';
+        this._lastError = '';
+        this._listError = '';
 
         this._button = new PanelMenu.Button(0, 'Workspaces');
-        this._icon = new St.Icon({icon_name: 'view-grid-symbolic', style_class: 'system-status-icon'});
-        this._button.add_child(this._icon);
-        this._notice = this._textItem('Loading workspace states…');
-        this._button.menu.addMenuItem(this._notice);
-        this._button.menu.addMenuItem(this._rows);
-        this._button.menu.connect('open-state-changed', (_menu, open) => {
-            if (open)
-                this._refresh();
-            else
-                this._clearPoll();
+        const box = new St.BoxLayout({style_class: 'workspace-indicator-box'});
+        this._icon = new St.Icon({style_class: 'system-status-icon workspace-indicator-icon', visible: false});
+        this._label = new St.Label({
+            style_class: 'workspace-indicator-label', y_align: Clutter.ActorAlign.CENTER,
         });
+        box.add_child(this._icon);
+        box.add_child(this._label);
+        this._button.add_child(box);
+
+        // The list section closes the menu when a workspace row is activated.
+        this._list = new PopupMenu.PopupMenuSection();
+        this._button.menu.addMenuItem(this._list);
+        this._button.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        const manage = new PopupMenu.PopupImageMenuItem('Manage…', 'preferences-system-symbolic');
+        manage.connect('activate', () => this._openManage());
+        this._button.menu.addMenuItem(manage);
+        this._button.menu.connect('open-state-changed', (_menu, open) => {
+            if (open) {
+                this._syncLabel();
+                this._renderMenu();
+            }
+            this._watchWindows();
+        });
+        this._button.menu.actor.connect('key-press-event', (_actor, event) => this._onMenuKey(event));
+        this._button.connect('scroll-event', (_actor, event) => this._onScroll(event));
         this._listCancellable = new Gio.Cancellable();
+
+        const manager = global.workspace_manager;
+        for (const signal of ['active-workspace-changed', 'workspace-added', 'workspace-removed', 'workspaces-reordered'])
+            this._track(manager, signal, () => this._gnomeChanged());
+        this._settings = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
+        this._track(this._settings, 'changed::workspace-names', () => this._gnomeChanged());
+        this._syncLabel();
         Main.panel.addToStatusArea('workspace-switches', this._button);
     }
 
     setVisible(visible) {
         this._button.visible = visible;
+        if (!visible)
+            this._hideManage();
     }
 
     destroy() {
         this._clearPoll();
+        this._clearLockWait();
+        for (const id of this._idleIds)
+            GLib.Source.remove(id);
+        this._idleIds.clear();
+        this._disconnectAll(this._signals);
+        this._disconnectAll(this._windowSignals);
+        this._settings = null;
+        const dialog = this._manage?.dialog;
+        this._manage = null;
         const button = this._button;
         this._button = null;
         this._listCancellable?.cancel();
+        try {
+            dialog?.destroy();
+        } catch (error) {
+            console.warn(`Login HUD could not close the workspace dialog: ${error.message}`);
+        }
         button?.destroy();
     }
 
-    _textItem(message) {
-        const item = new PopupMenu.PopupMenuItem(message, {
-            reactive: false, can_focus: false, style_class: 'workspace-switch-message',
+    _disconnectAll(list) {
+        for (const [object, id] of list.splice(0)) {
+            try {
+                object.disconnect(id);
+            } catch (error) {
+                console.warn(`Login HUD could not disconnect a workspace signal: ${error.message}`);
+            }
+        }
+    }
+
+    _track(object, signal, callback) {
+        this._signals.push([object, object.connect(signal, callback)]);
+    }
+
+    // GNOME workspaces and the panel menu
+
+    _gnomeNames() {
+        const count = global.workspace_manager.get_n_workspaces();
+        return Array.from({length: count}, (_value, index) => Meta.prefs_get_workspace_name(index));
+    }
+
+    _activeIndex() {
+        return global.workspace_manager.get_active_workspace_index();
+    }
+
+    _currentName() {
+        return Meta.prefs_get_workspace_name(this._activeIndex());
+    }
+
+    _gnomeChanged() {
+        if (!this._button)
+            return;
+        this._syncLabel();
+        // Rows are built only while the menu is open; they are rebuilt on opening.
+        if (this._button.menu.isOpen)
+            this._renderMenu();
+        this._watchWindows();
+    }
+
+    _activateIndex(index) {
+        const target = index < 0 ? null : global.workspace_manager.get_workspace_by_index(index);
+        if (!target)
+            return false;
+        target.activate(global.get_current_time());
+        return true;
+    }
+
+    // The row that triggered a switch is destroyed when the menu rebuilds, so close
+    // first and switch from an idle callback.
+    _switchAfterClose(index) {
+        this._button.menu.close();
+        const id = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this._idleIds.delete(id);
+            if (this._button)
+                this._activateIndex(index);
+            return GLib.SOURCE_REMOVE;
         });
-        item.label.clutter_text.line_wrap = true;
+        this._idleIds.add(id);
+    }
+
+    _onMenuKey(event) {
+        const symbol = event.get_key_symbol();
+        let digit = symbol - Clutter.KEY_1;
+        if (digit < 0 || digit > 8)
+            digit = symbol - Clutter.KEY_KP_1;
+        if (digit < 0 || digit > 8)
+            return Clutter.EVENT_PROPAGATE;
+        if (digit < global.workspace_manager.get_n_workspaces())
+            this._switchAfterClose(digit);
+        return Clutter.EVENT_STOP;
+    }
+
+    _onScroll(event) {
+        const direction = event.get_scroll_direction();
+        let step = 0;
+        if (direction === Clutter.ScrollDirection.UP || direction === Clutter.ScrollDirection.LEFT)
+            step = -1;
+        else if (direction === Clutter.ScrollDirection.DOWN || direction === Clutter.ScrollDirection.RIGHT)
+            step = 1;
+        else if (direction === Clutter.ScrollDirection.SMOOTH) {
+            const [dx, dy] = event.get_scroll_delta();
+            step = Math.sign(dy || dx);
+        }
+        if (!step)
+            return Clutter.EVENT_PROPAGATE;
+        const time = event.get_time();
+        if (this._lastScroll !== undefined && time - this._lastScroll < WORKSPACE_SCROLL_INTERVAL_MS)
+            return Clutter.EVENT_STOP;
+        this._lastScroll = time;
+        const index = this._activeIndex() + step;
+        // No wrap-around at either end.
+        if (index >= 0 && index < global.workspace_manager.get_n_workspaces())
+            this._activateIndex(index);
+        return Clutter.EVENT_STOP;
+    }
+
+    // Open windows of a workspace as unique applications, in stable window order.
+    _workspaceApps(workspace) {
+        const tracker = Shell.WindowTracker.get_default();
+        const apps = new Map();
+        const windows = workspace.list_windows()
+            .filter(window => !window.skip_taskbar && !window.is_on_all_workspaces() &&
+                !window.is_override_redirect())
+            .sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
+        for (const window of windows) {
+            const app = tracker.get_window_app(window);
+            if (app && !apps.has(app.get_id()))
+                apps.set(app.get_id(), app);
+        }
+        return [...apps.values()];
+    }
+
+    _menuRow(index, name, current) {
+        const item = new PopupMenu.PopupBaseMenuItem({
+            style_class: current ? 'workspace-menu-row workspace-menu-current' : 'workspace-menu-row',
+        });
+        item.badge = new St.Label({
+            text: String(index + 1), y_align: Clutter.ActorAlign.CENTER,
+            style_class: current ? 'workspace-menu-badge workspace-menu-badge-current' : 'workspace-menu-badge',
+        });
+        item.label = new St.Label({
+            text: name, x_expand: true, y_align: Clutter.ActorAlign.CENTER,
+            style_class: current ? 'workspace-menu-name workspace-menu-name-current' : 'workspace-menu-name',
+        });
+        item.apps = new St.BoxLayout({style_class: 'workspace-menu-apps', y_align: Clutter.ActorAlign.CENTER});
+        const apps = this._workspaceApps(global.workspace_manager.get_workspace_by_index(index));
+        for (const app of apps.slice(0, WORKSPACE_ICON_LIMIT))
+            item.apps.add_child(app.create_icon_texture(16));
+        if (apps.length > WORKSPACE_ICON_LIMIT) {
+            item.more = new St.Label({
+                text: `+${apps.length - WORKSPACE_ICON_LIMIT}`, y_align: Clutter.ActorAlign.CENTER,
+                style_class: 'workspace-menu-more',
+            });
+            item.apps.add_child(item.more);
+        }
+        item.add_child(item.badge);
+        item.add_child(item.label);
+        item.add_child(item.apps);
+        item.connect('activate', () => this._switchAfterClose(index));
         return item;
     }
 
-    _setNotice(message, {busy = false, error = false} = {}) {
-        this._notice.label.text = message;
-        this._notice.visible = Boolean(message);
-        this._icon.icon_name = busy ? 'content-loading-symbolic' :
-            error ? 'dialog-warning-symbolic' : 'view-grid-symbolic';
-        this._button.accessible_name = message ? `Workspaces — ${message}` : 'Workspaces';
+    _renderMenu() {
+        if (!this._button)
+            return;
+        this._list.removeAll();
+        const current = this._activeIndex();
+        this._gnomeNames().forEach((name, index) =>
+            this._list.addMenuItem(this._menuRow(index, name, index === current)));
     }
+
+    // Window signals exist only while the menu is open.
+    _watchWindows() {
+        this._disconnectAll(this._windowSignals);
+        if (!this._button?.menu.isOpen)
+            return;
+        const manager = global.workspace_manager;
+        for (let index = 0; index < manager.get_n_workspaces(); index++) {
+            const workspace = manager.get_workspace_by_index(index);
+            for (const signal of ['window-added', 'window-removed']) {
+                this._windowSignals.push([workspace, workspace.connect(signal, () => {
+                    if (this._button?.menu.isOpen)
+                        this._renderMenu();
+                })]);
+            }
+        }
+    }
+
+    _syncLabel() {
+        if (!this._button)
+            return;
+        this._label.text = this._currentName();
+        this._syncStatus();
+    }
+
+    _syncStatus() {
+        if (!this._button)
+            return;
+        const busy = Boolean(this._job || this._backendBusy);
+        const error = !busy && Boolean(this._lastError || this._listError);
+        // The icon marks only a running transition or a failure; otherwise the name stands alone.
+        this._icon.visible = busy || error;
+        this._icon.icon_name = busy ? 'content-loading-symbolic' : 'dialog-warning-symbolic';
+        const message = this._job ? this._progressText() :
+            this._backendBusy ? 'A workspace transition is in progress…' :
+                (this._lastError || this._listError);
+        const name = this._label.text;
+        const base = name ? `Workspace ${name}` : 'Workspaces';
+        this._button.accessible_name = message ? `${base} — ${message}` : base;
+    }
+
+    // wsctl
 
     _clearPoll() {
         if (this._pollId)
@@ -831,13 +1048,47 @@ class WorkspaceSwitchMenu {
         this._pollId = 0;
     }
 
-    _refreshWhileBusy() {
-        if (this._button.menu.isOpen)
-            this._pollId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => {
-                this._pollId = 0;
-                this._refresh();
-                return GLib.SOURCE_REMOVE;
-            });
+    // While another client holds the backend, keep reading until it is idle, for a bounded time.
+    _pollWhileBusy() {
+        if (!this._button || !this._backendBusy || this._job)
+            return;
+        if (GLib.get_monotonic_time() - this._busySince > WORKSPACE_BUSY_LIMIT_US) {
+            this._backendBusy = false;
+            this._listError = 'Workspace State has been busy for over 10 minutes. Open Manage to check again.';
+            this._syncAll();
+            return;
+        }
+        this._pollId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => {
+            this._pollId = 0;
+            this._loadList();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _clearLockWait() {
+        if (this._lockTimer)
+            GLib.Source.remove(this._lockTimer);
+        this._lockTimer = 0;
+    }
+
+    // A queue step must not start while the session is locked.
+    _waitUnlocked() {
+        return new Promise(resolve => {
+            const check = () => {
+                this._lockTimer = 0;
+                if (!this._button)
+                    return;
+                if (!Main.sessionMode.isLocked) {
+                    resolve();
+                    return;
+                }
+                this._lockTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+                    check();
+                    return GLib.SOURCE_REMOVE;
+                });
+            };
+            check();
+        });
     }
 
     _run(args, timeout, cancellable = null) {
@@ -863,99 +1114,260 @@ class WorkspaceSwitchMenu {
         });
     }
 
-    async _refresh() {
-        if (!this._button?.visible || this._pending)
+    async _loadList({reset = false} = {}) {
+        if (!this._button || this._listPending || this._job)
             return;
         this._clearPoll();
-        this._pending = true;
-        // Existing switch values remain visible while a fresh read is in flight.
-        this._rows.setSensitive(false);
-        if (!this._actionError && !this._backendBusy)
-            this._setNotice('Loading workspace states…', {busy: true});
-        let message = this._actionError ?? '';
-        let error = Boolean(message);
-        let busy = false;
+        this._listPending = true;
+        this._syncAll();
         try {
             const {stdout, stderr, code} = await this._run(['list', '--json'], '10s', this._listCancellable);
             if (code !== 0)
                 throw new Error(workspaceMessage(stderr) || 'Workspace State could not list workspaces.');
-            ({workspaces: this._workspaces, busy} = normalizeWorkspaceList(JSON.parse(stdout)));
-            if (busy)
-                message = 'A workspace transition is in progress…';
-            else if (!message && this._workspaces.length === 0)
-                message = 'No named workspaces are configured.';
+            const {workspaces, busy} = normalizeWorkspaceList(JSON.parse(stdout));
+            if (!this._button)
+                return;
+            // Rows the user did not touch follow the new state; touched rows keep their wanted value.
+            const previous = this._desired;
+            if (reset)
+                this._touched.clear();
+            for (const name of [...this._touched]) {
+                if (!workspaces.some(workspace => workspace.name === name))
+                    this._touched.delete(name);
+            }
+            const primary = primaryWorkspace(workspaces);
+            this._desired = new Map(workspaces.map(workspace => [
+                workspace.name, this._touched.has(workspace.name) ?
+                    previous.get(workspace.name) : defaultDesired(workspace, workspace === primary),
+            ]));
+            this._rowsData = workspaces;
+            if (busy && !this._backendBusy)
+                this._busySince = GLib.get_monotonic_time();
+            this._backendBusy = busy;
+            this._listError = workspaces.length === 0 ? 'No named workspaces are configured.' : '';
         } catch (failure) {
-            this._workspaces = [];
-            message = [message, workspaceMessage(failure.message)].filter(Boolean).join(' ');
-            error = true;
+            if (!this._button)
+                return;
+            this._rowsData = [];
+            this._desired = new Map();
+            this._touched.clear();
+            this._backendBusy = false;
+            this._listError = workspaceMessage(failure.message) || 'Workspace State could not list workspaces.';
         }
+        this._listPending = false;
+        this._renderManageRows();
+        this._syncAll();
+        this._pollWhileBusy();
+    }
+
+    _changes() {
+        return workspaceChanges(this._rowsData, this._desired);
+    }
+
+    _canApply() {
+        return Boolean(this._button) && !this._job && !this._listPending && !this._backendBusy &&
+            !this._listError && this._changes().length > 0;
+    }
+
+    _progressText() {
+        const {steps, index, waiting} = this._job;
+        const step = steps[index];
+        if (waiting)
+            return `Paused while the screen is locked (${index + 1}/${steps.length})…`;
+        return `Turning ${step.target} ${workspaceMessage(step.name)} (${index + 1}/${steps.length})…`;
+    }
+
+    async _apply() {
+        if (!this._canApply())
+            return;
+        const steps = this._changes();
+        const errors = [];
+        const job = this._job = {steps, index: 0, done: 0};
+        this._summary = '';
+        this._lastError = '';
+        for (const [index, step] of steps.entries()) {
+            job.index = index;
+            if (Main.sessionMode.isLocked) {
+                job.waiting = true;
+                this._syncAll();
+                await this._waitUnlocked();
+                if (!this._button)
+                    return;
+                job.waiting = false;
+            }
+            this._syncAll();
+            const name = workspaceMessage(step.name);
+            try {
+                // An accepted transition belongs to the backend, even if the UI is closed.
+                const {stderr, code} = await this._run([step.target, '--', step.name], '180s');
+                if (code === 3)
+                    errors.push(`Turning ${step.target} ${name} was incomplete.`);
+                else if (code !== 0)
+                    throw new Error(workspaceMessage(stderr) || 'Workspace State could not complete the transition.');
+            } catch (error) {
+                errors.push(`Could not turn ${step.target} ${name}. ${workspaceMessage(error.message)}`);
+            }
+            if (!this._button)
+                return;
+            job.done = index + 1;
+        }
+        this._job = null;
+        this._summary = errors.length ? errors.join(' ') : 'Workspaces updated.';
+        // The warning icon stays until the user has seen the summary.
+        this._lastError = this._manage?.open ? '' : errors.join(' ');
+        if (this._manage)
+            this._manage.fill.scale_x = 1;
+        this._syncAll();
+        this._loadList({reset: true});
+    }
+
+    // Manage dialog
+
+    _openManage() {
         if (!this._button)
             return;
-        this._backendBusy = busy;
-        this._pending = false;
-        this._renderRows();
-        this._setNotice(message, {busy, error});
-        if (busy)
-            this._refreshWhileBusy();
-    }
-
-    _renderRows() {
-        this._rows.removeAll();
-        for (const workspace of this._workspaces) {
-            const {name, state, detail, target} = workspace;
-            let item;
-            if (state === 'partial') {
-                // Earlier backends can report partial without a retry direction.
-                const action = target === 'off' ? 'Retry turning off' : target === 'on' ?
-                    'Retry turning on' : 'Recover by turning on';
-                item = new PopupMenu.PopupMenuItem(`${name} — Partial · ${action}`, {
-                    style_class: 'workspace-switch-message',
-                });
-                item.label.clutter_text.line_wrap = true;
-                item.connect('activate', () => this._change(workspace, target ?? 'on'));
-            } else {
-                const on = state === 'on';
-                item = new PopupMenu.PopupSwitchMenuItem(name, on, {
-                    style_class: 'workspace-switch-message',
-                });
-                item.label.clutter_text.line_wrap = true;
-                item.connect('toggled', () => {
-                    item.setToggleState(on);
-                    this._change(workspace, on ? 'off' : 'on');
-                });
-            }
-            this._rows.addMenuItem(item);
-            if (detail)
-                this._rows.addMenuItem(this._textItem(detail));
-            if (state === 'partial' && target === 'off') {
-                const resume = new PopupMenu.PopupMenuItem(`Keep ${name} on and restore closed windows`);
-                resume.connect('activate', () => this._change(workspace, 'on'));
-                this._rows.addMenuItem(resume);
-            }
+        if (!this._manage)
+            this._buildManage();
+        const manage = this._manage;
+        if (!manage.open) {
+            if (!this._job)
+                this._touched.clear();
+            if (!manage.dialog.open(global.get_current_time()))
+                return;
+            manage.open = true;
         }
-        this._rows.setSensitive(!this._backendBusy);
+        // The last summary stays until the next Apply; seeing it clears the warning icon.
+        this._lastError = '';
+        this._syncAll();
+        this._loadList();
     }
 
-    async _change(workspace, target) {
-        if (!this._button?.visible || this._pending || this._backendBusy ||
-            !this._workspaces.includes(workspace) || !['on', 'off'].includes(target))
+    _hideManage() {
+        const manage = this._manage;
+        if (!manage?.open)
             return;
-        this._pending = true;
-        this._actionError = '';
-        this._rows.setSensitive(false);
-        const name = workspaceMessage(workspace.name);
-        this._setNotice(`Turning ${target} ${name}…`, {busy: true});
-        try {
-            // An accepted transition belongs to the backend, even if the UI is disabled.
-            const {stderr, code} = await this._run([target, '--', workspace.name], '180s');
-            if (code === 3)
-                this._actionError = `Turning ${target} ${name} was incomplete.`;
-            else if (code !== 0)
-                throw new Error(workspaceMessage(stderr) || 'Workspace State could not complete the transition.');
-        } catch (error) {
-            this._actionError = `Could not turn ${target} ${name}. ${workspaceMessage(error.message)}`;
+        manage.open = false;
+        manage.dialog.close();
+    }
+
+    _buildManage() {
+        const dialog = new ModalDialog.ModalDialog({styleClass: 'workspace-manage-dialog', destroyOnClose: false});
+        const title = new St.Label({text: 'Workspaces', style_class: 'workspace-manage-title'});
+        const message = new St.Label({style_class: 'workspace-manage-message', visible: false});
+        message.clutter_text.line_wrap = true;
+        const rows = new St.BoxLayout({vertical: true, style_class: 'workspace-manage-rows'});
+        const scroll = new St.ScrollView({
+            style_class: 'workspace-manage-scroll', child: rows,
+            hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC,
+        });
+        const progressLabel = new St.Label({style_class: 'workspace-manage-progress-label', visible: false});
+        const track = new St.Widget({
+            style_class: 'workspace-manage-progress-track', x_expand: true, height: 7, visible: false,
+            layout_manager: new Clutter.BinLayout(),
+        });
+        const fill = new St.Widget({
+            style_class: 'workspace-manage-progress-fill', x_align: Clutter.ActorAlign.FILL,
+            x_expand: true, y_expand: true, scale_x: 0,
+        });
+        track.add_child(fill);
+        for (const child of [title, message, scroll, progressLabel, track])
+            dialog.contentLayout.add_child(child);
+        const manage = this._manage = {
+            dialog, message, rows, progressLabel, track, fill, open: false, controls: [],
+        };
+        dialog.connect('closed', () => {
+            manage.open = false;
+        });
+        manage.closeButton = dialog.addButton({
+            label: 'Cancel', key: Clutter.KEY_Escape, action: () => this._hideManage(),
+        });
+        manage.applyButton = dialog.addButton({
+            label: 'Apply', default: true, action: () => this._apply(),
+        });
+    }
+
+    _renderManageRows() {
+        const manage = this._manage;
+        if (!manage)
+            return;
+        manage.rows.destroy_all_children();
+        manage.controls = [];
+        const primary = primaryWorkspace(this._rowsData);
+        for (const workspace of this._rowsData) {
+            const row = new St.BoxLayout({style_class: 'workspace-manage-row'});
+            const text = new St.BoxLayout({vertical: true, x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+            const heading = new St.BoxLayout();
+            heading.add_child(new St.Label({text: workspace.name, style_class: 'workspace-manage-name'}));
+            if (workspace.state === 'partial')
+                heading.add_child(new St.Label({text: 'partial', style_class: 'workspace-manage-partial'}));
+            text.add_child(heading);
+            if (workspace.detail) {
+                const detail = new St.Label({text: workspace.detail, style_class: 'workspace-manage-detail'});
+                detail.clutter_text.line_wrap = true;
+                text.add_child(detail);
+            }
+            const toggle = new PopupMenu.Switch(this._wanted(workspace, primary));
+            const button = new St.Button({
+                child: toggle, can_focus: true, reactive: true, accessible_name: workspace.name,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            // Only the desired state changes here; nothing runs until Apply.
+            button.connect('clicked', () => {
+                if (!this._canEdit(workspace, primary))
+                    return;
+                const wanted = !this._wanted(workspace, primary);
+                this._desired.set(workspace.name, wanted);
+                if (wanted === defaultDesired(workspace, workspace === primary))
+                    this._touched.delete(workspace.name);
+                else
+                    this._touched.add(workspace.name);
+                toggle.state = this._wanted(workspace, primary);
+                this._syncAll();
+            });
+            row.add_child(text);
+            row.add_child(button);
+            manage.rows.add_child(row);
+            manage.controls.push({workspace, button, toggle, primary: workspace === primary});
         }
-        this._pending = false;
-        this._refresh();
+    }
+
+    _wanted(workspace, primary) {
+        if (workspace === primary && workspace.state === 'on')
+            return true;
+        return this._desired.get(workspace.name) ?? defaultDesired(workspace, workspace === primary);
+    }
+
+    _canEdit(workspace, primary) {
+        // Only an enabled primary workspace is locked on.
+        const locked = workspace === primary && workspace.state === 'on';
+        return !this._job && !this._listPending && !this._backendBusy && !locked;
+    }
+
+    _setEnabled(actor, enabled) {
+        actor.reactive = enabled;
+        actor.can_focus = enabled;
+        actor.opacity = enabled ? 255 : 128;
+    }
+
+    _syncAll() {
+        this._syncStatus();
+        const manage = this._manage;
+        if (!manage || !this._button)
+            return;
+        const primary = primaryWorkspace(this._rowsData);
+        for (const {workspace, button} of manage.controls)
+            this._setEnabled(button, this._canEdit(workspace, primary));
+        this._setEnabled(manage.applyButton, this._canApply());
+        manage.closeButton.label = this._job ? 'Close' : 'Cancel';
+        const text = this._listPending && !this._job && this._rowsData.length === 0 ? 'Loading workspace states…' :
+            this._listError || (this._backendBusy && !this._job ? 'A workspace transition is in progress…' :
+                this._summary);
+        manage.message.text = text;
+        manage.message.visible = Boolean(text);
+        manage.progressLabel.visible = manage.track.visible = Boolean(this._job);
+        if (this._job) {
+            manage.progressLabel.text = this._progressText();
+            manage.fill.scale_x = (this._job.done + 0.5) / this._job.steps.length;
+        }
     }
 }

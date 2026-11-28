@@ -6,204 +6,771 @@ import test from 'node:test';
 const source = await loadSource();
 const settled = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture() {
+class Actor {
+    constructor(props = {}) {
+        Object.assign(this, props);
+        this.children = [];
+        this.handlers = new Map();
+        this.nextId = 0;
+        this.clutter_text = {};
+    }
+    add_child(child) { this.children.push(child); }
+    destroy_all_children() { this.children.length = 0; }
+    connect(signal, callback) {
+        const id = ++this.nextId;
+        this.handlers.set(id, [signal, callback]);
+        return id;
+    }
+    disconnect(id) { this.handlers.delete(id); }
+    emit(signal, ...args) {
+        let result;
+        for (const [name, callback] of [...this.handlers.values()]) {
+            if (name === signal)
+                result = callback(this, ...args);
+        }
+        return result;
+    }
+    get handlerCount() { return this.handlers.size; }
+}
+
+function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0} = {}) {
     const requests = [];
     const timers = new Map();
     const statusArea = {};
+    const activated = [];
+    const idles = new Map();
+    const clock = {us: 1000};
+    const session = {isLocked: false, isGreeter: false};
     let nextTimerId = 0;
+    let dialog = null;
 
-    class Menu {
+    const gnome = {names: [...names], active, workspaces: []};
+    const makeWorkspace = (name, windows = []) => {
+        const workspace = new Actor();
+        workspace.name = name;
+        workspace.windows = windows;
+        workspace.list_windows = () => workspace.windows;
+        workspace.activate = time => {
+            gnome.active = gnome.workspaces.indexOf(workspace);
+            activated.push([workspace.name, time]);
+            manager.emit('active-workspace-changed');
+        };
+        return workspace;
+    };
+    const manager = new Actor();
+    manager.get_n_workspaces = () => gnome.workspaces.length;
+    manager.get_active_workspace_index = () => gnome.active;
+    manager.get_workspace_by_index = index => gnome.workspaces[index] ?? null;
+    gnome.workspaces = names.map(name => makeWorkspace(name));
+    const settings = new Actor();
+
+    const apps = new Map();
+    const iconCalls = {count: 0};
+    const app = id => {
+        if (!apps.has(id))
+            apps.set(id, {get_id: () => id, create_icon_texture: size => { iconCalls.count++; return new Actor({icon: id, size}); }});
+        return apps.get(id);
+    };
+    let sequence = 0;
+    const window = (appId, changes = {}) => ({
+        appId, seq: ++sequence, skip_taskbar: false, sticky: false, override: false,
+        is_on_all_workspaces() { return this.sticky; },
+        is_override_redirect() { return this.override; },
+        get_stable_sequence() { return this.seq; },
+        ...changes,
+    });
+
+    class Menu extends Actor {
         constructor() {
+            super();
             this.items = [];
-            this.box = {};
+            this.actor = new Actor();
         }
         addMenuItem(item) { this.items.push(item); }
         removeAll() { this.items.length = 0; }
-        setSensitive(sensitive) { this.sensitive = sensitive; }
-        connect(_signal, callback) { this.openChanged = callback; }
+        close() { this.setOpen(false); }
         setOpen(open) {
             this.isOpen = open;
-            this.openChanged(this, open);
+            this.emit('open-state-changed', open);
         }
     }
-    class Button {
+    class Button extends Actor {
         constructor() {
+            super({visible: true});
             this.menu = new Menu();
-            this.visible = true;
         }
-        add_child(child) { this.child = child; }
         destroy() {
             this.menu.setOpen(false);
             delete statusArea['workspace-switches'];
         }
     }
-    class MenuItem {
-        constructor(text, state) {
-            this.label = {text, clutter_text: {}};
-            this.state = state;
+    class Dialog {
+        constructor() {
+            dialog = this;
+            this.contentLayout = new Actor();
+            this.buttons = [];
+            this.isOpen = false;
+            this.handlers = new Actor();
         }
-        connect(_signal, callback) { this.activate = callback; }
-        setToggleState(state) { this.state = state; }
-        toggle() {
-            this.state = !this.state;
-            this.activate(this, this.state);
+        addButton(info) {
+            const button = new Actor({label: info.label, action: info.action});
+            this.buttons.push(button);
+            return button;
         }
+        connect(signal, callback) { return this.handlers.connect(signal, callback); }
+        open() { this.isOpen = true; return true; }
+        close() { this.isOpen = false; this.handlers.emit('closed'); }
+        destroy() { this.destroyed = true; this.isOpen = false; }
     }
-    const {WorkspaceSwitchMenu, normalizeWorkspaceList} = runInNewContext(
-        source + '\n;({WorkspaceSwitchMenu, normalizeWorkspaceList});', {
-            Extension: class {},
-            GObject: {registerClass: cls => cls},
-            Gio: {
-                Cancellable: class {cancel() { this.cancelled = true; }},
-                SubprocessFlags: {STDOUT_PIPE: 1, STDERR_PIPE: 2},
-                Subprocess: {new(argv) {
-                    const command = {
-                        get_if_exited: () => true,
-                        get_exit_status: () => command.code,
-                        communicate_utf8_finish: result => result,
-                        communicate_utf8_async(_stdin, cancellable, done) {
-                            requests.push({argv: Array.from(argv), cancellable, reply(code, stdout, stderr) {
-                                command.code = code;
-                                done(null, [true, stdout, stderr]);
-                            }});
-                        },
-                    };
-                    return command;
-                }},
+    const context = {
+        Extension: class {},
+        console: {warn() {}},
+        GObject: {registerClass: cls => cls},
+        Clutter: {
+            ActorAlign: {CENTER: 'center', FILL: 'fill'},
+            BinLayout: class {},
+            ScrollDirection: {UP: 0, DOWN: 1, LEFT: 2, RIGHT: 3, SMOOTH: 4},
+            KEY_Escape: 65307, KEY_1: 49, KEY_KP_1: 65457,
+            EVENT_STOP: true, EVENT_PROPAGATE: false,
+        },
+        Gio: {
+            Cancellable: class {cancel() { this.cancelled = true; }},
+            Settings: class {constructor() { return settings; }},
+            SubprocessFlags: {STDOUT_PIPE: 1, STDERR_PIPE: 2},
+            Subprocess: {new(argv) {
+                const command = {
+                    get_if_exited: () => true,
+                    get_exit_status: () => command.code,
+                    communicate_utf8_finish: result => result,
+                    communicate_utf8_async(_stdin, cancellable, done) {
+                        requests.push({argv: Array.from(argv), cancellable, reply(code, stdout, stderr) {
+                            command.code = code;
+                            done(null, [true, stdout, stderr]);
+                        }});
+                    },
+                };
+                return command;
+            }},
+        },
+        GLib: {
+            PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false,
+            get_monotonic_time: () => clock.us,
+            idle_add(_priority, callback) {
+                idles.set(++nextTimerId, callback);
+                return nextTimerId;
             },
-            GLib: {
-                get_home_dir: () => '/synthetic/home',
-                build_filenamev: parts => parts.join('/'),
-                timeout_add_seconds(_priority, _seconds, callback) {
-                    timers.set(++nextTimerId, callback);
-                    return nextTimerId;
-                },
-                Source: {remove: id => timers.delete(id)},
+            get_home_dir: () => '/synthetic/home',
+            build_filenamev: parts => parts.join('/'),
+            timeout_add_seconds(_priority, _seconds, callback) {
+                timers.set(++nextTimerId, callback);
+                return nextTimerId;
             },
-            Main: {panel: {addToStatusArea(name, button) { statusArea[name] = button; }}},
-            St: {Widget: class {}, Icon: class {}, ScrollView: class {}, PolicyType: {}},
-            PanelMenu: {Button},
-            PopupMenu: {PopupMenuSection: Menu, PopupSwitchMenuItem: MenuItem, PopupMenuItem: MenuItem},
-        }
-    );
+            Source: {remove: id => { timers.delete(id); idles.delete(id); }},
+        },
+        Meta: {prefs_get_workspace_name: index => gnome.names[index]},
+        Shell: {WindowTracker: {get_default: () => ({get_window_app: win => app(win.appId)})}},
+        global: {workspace_manager: manager, get_current_time: () => 4242},
+        Main: {sessionMode: session, panel: {addToStatusArea(name, button) { statusArea[name] = button; }}},
+        St: {
+            Widget: Actor, Icon: Actor, Label: Actor, BoxLayout: Actor, ScrollView: Actor, Button: Actor,
+            PolicyType: {},
+        },
+        PanelMenu: {Button},
+        PopupMenu: {
+            PopupMenuSection: Menu, PopupSeparatorMenuItem: class extends Actor {separator = true},
+            PopupBaseMenuItem: Actor,
+            PopupImageMenuItem: class extends Actor {
+                constructor(text, icon) { super({text, icon}); }
+            },
+            Switch: class {constructor(state) { this.state = state; }},
+        },
+        ModalDialog: {ModalDialog: Dialog},
+    };
+    const {WorkspaceSwitchMenu, normalizeWorkspaceList, workspaceChanges} = runInNewContext(
+        source + '\n;({WorkspaceSwitchMenu, normalizeWorkspaceList, workspaceChanges});', context);
     const switches = new WorkspaceSwitchMenu();
     switches.install();
     const button = statusArea['workspace-switches'];
-    const [notice, rows] = button.menu.items;
-    return {
-        switches, button, notice, rows, requests, timers, statusArea, normalizeWorkspaceList,
+    const [list, , manage] = button.menu.items;
+    const f = {
+        switches, button, iconCalls, requests, timers, idles, clock, session, statusArea, activated, gnome, manager, settings, list, manage,
+        app, window, normalizeWorkspaceList, workspaceChanges,
+        get dialog() { return dialog; },
+        get rows() { return list.items; },
+        get names() { return list.items.map(item => item.label.text); },
+        get current() { return list.items.filter(item => item.style_class.includes('workspace-menu-current')); },
+        get label() { return switches._label.text; },
+        get icon() { return switches._icon; },
+        // GNOME removes or inserts a workspace and renames the rest.
+        setWorkspaces(newNames, newActive = gnome.active) {
+            gnome.names = [...newNames];
+            gnome.workspaces = newNames.map(name =>
+                gnome.workspaces.find(workspace => workspace.name === name) ?? makeWorkspace(name));
+            gnome.active = newActive;
+            manager.emit('workspace-removed');
+        },
+        // Run the callbacks queued with idle_add, as the main loop would.
+        flush() {
+            for (const [id, callback] of [...idles]) {
+                idles.delete(id);
+                callback();
+            }
+        },
+        // Fire the next pending timer, as GLib removes a source that returns SOURCE_REMOVE.
+        fireTimer() {
+            const [id, callback] = [...timers][0];
+            timers.delete(id);
+            callback();
+        },
         report(workspaces, busy = false) {
             requests.at(-1).reply(0, JSON.stringify({workspaces, busy}));
             return settled();
         },
+        async openManage(workspaces, busy = false) {
+            manage.emit('activate');
+            await f.report(workspaces, busy);
+            return f.manageView;
+        },
+        get manageView() {
+            const m = switches._manage;
+            return {
+                m, rows: m.controls, apply: m.applyButton, close: m.closeButton,
+                message: m.message, progress: m.progressLabel, fill: m.fill,
+            };
+        },
     };
+    return f;
 }
 
-test('workspaces menu exists without a restoration report and loads only when opened', async () => {
+const plainJson = value => JSON.parse(JSON.stringify(value));
+const state = (name, st, extra = {}) => ({name, state: st, ...extra});
+const SAMPLE = [state('Alpha', 'on', {primary: true}), state('Bravo', 'on'), state('Charlie', 'off')];
+
+test('panel label follows the GNOME workspace, renames, insertions and removals', () => {
     const f = fixture();
-    assert.equal(f.button.visible, true);
-    assert.equal(f.requests.length, 0);
-    f.switches.setVisible(false);
-    f.button.menu.setOpen(true);
-    assert.equal(f.requests.length, 0);
-    f.switches.setVisible(true);
-    f.button.menu.setOpen(true);
-    assert.deepEqual(f.requests[0].argv.slice(-2), ['list', '--json']);
-    assert.match(f.notice.label.text, /Loading/);
-    await f.report([{name: 'Writing', state: 'on'}, {name: 'Reference', state: 'off'}]);
-    assert.deepEqual(f.rows.items.map(item => [item.label.text, item.state]), [
-        ['Writing', true], ['Reference', false],
-    ]);
-    assert.equal(f.notice.visible, false);
+    assert.equal(f.label, 'Alpha');
+    assert.equal(f.button.accessible_name, 'Workspace Alpha');
+    f.gnome.active = 1;
+    f.manager.emit('active-workspace-changed');
+    assert.equal(f.label, 'Bravo');
+    assert.equal(f.button.accessible_name, 'Workspace Bravo');
+    f.gnome.names[1] = 'Renamed';
+    f.settings.emit('changed::workspace-names');
+    assert.equal(f.label, 'Renamed');
+    f.setWorkspaces(['Alpha', 'Charlie'], 1);
+    assert.equal(f.label, 'Charlie');
+    f.setWorkspaces(['Alpha', 'Delta', 'Charlie'], 2);
+    assert.equal(f.label, 'Charlie');
+    assert.equal(f.icon.visible, false);
 });
 
-test('native switch awaits verified state, keeps argv literal and retries interrupted direction', async () => {
+test('menu lists live GNOME workspaces with numbers, current style and no wsctl', () => {
+    const f = fixture({active: 1});
+    assert.equal(f.rows.length, 0);
+    f.button.menu.setOpen(true);
+    assert.deepEqual(f.names, ['Alpha', 'Bravo', 'Charlie']);
+    assert.deepEqual(f.rows.map(item => item.badge.text), ['1', '2', '3']);
+    assert.equal(f.current.length, 1);
+    assert.equal(f.current[0].label.text, 'Bravo');
+    assert.match(f.current[0].label.style_class, /workspace-menu-name-current/);
+    assert.match(f.current[0].badge.style_class, /workspace-menu-badge-current/);
+    assert.doesNotMatch(f.rows[0].label.style_class, /current/);
+    assert.equal(f.manage.icon, 'preferences-system-symbolic');
+    assert.equal(f.manage.text, 'Manage…');
+    assert.equal(f.requests.length, 0);
+
+    // Removing and inserting workspaces renumbers and moves the highlight.
+    f.setWorkspaces(['Alpha', 'Charlie'], 1);
+    assert.deepEqual(f.rows.map(item => [item.badge.text, item.label.text]), [['1', 'Alpha'], ['2', 'Charlie']]);
+    assert.equal(f.current[0].label.text, 'Charlie');
+    f.setWorkspaces(['Alpha', 'Bravo', 'Charlie'], 0);
+    assert.deepEqual(f.rows.map(item => item.badge.text), ['1', '2', '3']);
+    assert.equal(f.current[0].label.text, 'Alpha');
+});
+
+test('activating a row switches to its current GNOME index', () => {
+    const f = fixture();
+    f.button.menu.setOpen(true);
+    f.setWorkspaces(['Alpha', 'Charlie']);
+    f.rows[1].emit('activate');
+    // The menu closes first; the switch itself runs from an idle callback.
+    assert.equal(f.button.menu.isOpen, false);
+    assert.deepEqual(f.activated, []);
+    f.flush();
+    assert.deepEqual(f.activated, [['Charlie', 4242]]);
+    assert.equal(f.label, 'Charlie');
+    f.button.menu.setOpen(true);
+    assert.equal(f.current[0].label.text, 'Charlie');
+    assert.equal(f.idles.size, 0);
+});
+
+test('rows are built only while the menu is open', () => {
+    const f = fixture();
+    f.gnome.workspaces[0].windows = [f.window('a')];
+    f.setWorkspaces(['Alpha', 'Bravo']);
+    f.gnome.active = 1;
+    f.manager.emit('active-workspace-changed');
+    assert.equal(f.label, 'Bravo');
+    assert.equal(f.rows.length, 0);
+    assert.equal(f.iconCalls.count, 0);
+    f.button.menu.setOpen(true);
+    assert.deepEqual(f.names, ['Alpha', 'Bravo']);
+    assert.equal(f.current[0].label.text, 'Bravo');
+});
+
+test('rows show unique application icons with a limit, +N and window filters', () => {
+    const f = fixture();
+    const [first] = f.gnome.workspaces;
+    first.windows = [
+        f.window('a'), f.window('a'), f.window('b'), f.window('skip', {skip_taskbar: true}),
+        f.window('sticky', {sticky: true}), f.window('popup', {override: true}),
+        f.window('c'), f.window('d'),
+    ];
+    f.gnome.workspaces[1].windows = [f.window('a'), f.window('b'), f.window('c'), f.window('d'),
+        f.window('e'), f.window('f'), f.window('b')];
+    f.button.menu.setOpen(true);
+    const icons = item => item.apps.children.filter(child => child.icon).map(child => child.icon);
+    assert.deepEqual(icons(f.rows[0]), ['a', 'b', 'c', 'd']);
+    assert.equal(f.rows[0].more, undefined);
+    assert.deepEqual(icons(f.rows[1]), ['a', 'b', 'c', 'd']);
+    assert.equal(f.rows[1].more.text, '+2');
+    assert.equal(f.rows[1].apps.children.at(-1), f.rows[1].more);
+    assert.deepEqual(f.rows[2].apps.children, []);
+    assert.equal(f.rows[0].apps.children[0].size, 16);
+});
+
+test('window handlers exist only while the menu is open and refresh icons', () => {
+    const f = fixture();
+    const [first] = f.gnome.workspaces;
+    assert.equal(first.handlerCount, 0);
+    f.button.menu.setOpen(true);
+    assert.equal(first.handlerCount, 2);
+    first.windows = [f.window('a')];
+    first.emit('window-added');
+    assert.deepEqual(f.rows[0].apps.children.map(child => child.icon), ['a']);
+    f.setWorkspaces(['Alpha', 'Bravo']);
+    assert.equal(f.gnome.workspaces[1].handlerCount, 2);
+    f.button.menu.setOpen(false);
+    assert.equal(first.handlerCount, 0);
+    assert.equal(f.gnome.workspaces[1].handlerCount, 0);
+});
+
+test('scrolling steps between workspaces without wrapping', () => {
+    const f = fixture({active: 0});
+    let time = 1000;
+    const scroll = (direction, delta) => {
+        time += 500;
+        return f.button.emit('scroll-event', {
+            get_scroll_direction: () => direction, get_scroll_delta: () => delta ?? [0, 0],
+            get_time: () => time,
+        });
+    };
+    scroll(0);
+    assert.equal(f.activated.length, 0);
+    scroll(1);
+    assert.equal(f.label, 'Bravo');
+    scroll(3);
+    assert.equal(f.label, 'Charlie');
+    scroll(1);
+    assert.equal(f.label, 'Charlie');
+    scroll(4, [0, -1]);
+    assert.equal(f.label, 'Bravo');
+    scroll(2);
+    assert.equal(f.label, 'Alpha');
+    // Smooth-scroll bursts inside the interval cause one step only.
+    const burst = f.button.emit('scroll-event', {
+        get_scroll_direction: () => 1, get_scroll_delta: () => [0, 0], get_time: () => time + 10,
+    });
+    assert.equal(burst, true);
+    assert.equal(f.label, 'Alpha');
+    assert.equal(scroll(5), false);
+});
+
+test('keys 1 to 9 switch and close the menu', () => {
+    const f = fixture();
+    f.button.menu.setOpen(true);
+    const press = symbol => f.button.menu.actor.emit('key-press-event', {get_key_symbol: () => symbol});
+    assert.equal(press(50), true);
+    f.flush();
+    assert.equal(f.label, 'Bravo');
+    assert.equal(f.button.menu.isOpen, false);
+    f.button.menu.setOpen(true);
+    assert.equal(press(65459), true);
+    f.flush();
+    assert.equal(f.label, 'Charlie');
+    f.button.menu.setOpen(true);
+    assert.equal(press(57), true);
+    assert.equal(f.button.menu.isOpen, true);
+    assert.equal(f.label, 'Charlie');
+    assert.equal(press(65), false);
+});
+
+test('changes are computed as offs first and then ons, and partial always needs a step', () => {
+    const f = fixture();
+    const rows = f.normalizeWorkspaceList({workspaces: [
+        state('Alpha', 'on', {primary: true}), state('Bravo', 'on'), state('Charlie', 'off'),
+        state('Delta', 'partial', {target: 'off'}), state('Echo', 'partial'), state('Foxtrot', 'on'),
+    ]}).workspaces;
+    assert.deepEqual(plainJson(f.workspaceChanges(rows, new Map())), [
+        {target: 'off', name: 'Delta'}, {target: 'on', name: 'Echo'},
+    ]);
+    const desired = new Map([['Alpha', false], ['Bravo', false], ['Charlie', true], ['Delta', true], ['Echo', false]]);
+    assert.deepEqual(plainJson(f.workspaceChanges(rows, desired)), [
+        {target: 'off', name: 'Bravo'}, {target: 'off', name: 'Echo'},
+        {target: 'on', name: 'Charlie'}, {target: 'on', name: 'Delta'},
+    ]);
+    // Without a primary flag the first row is primary and never turns off.
+    const plain = f.normalizeWorkspaceList({workspaces: [state('Alpha', 'on'), state('Bravo', 'on')]}).workspaces;
+    assert.deepEqual(plainJson(f.workspaceChanges(plain, new Map([['Alpha', false]]))), []);
+});
+
+test('Manage lists wsctl rows, toggles change only the wanted state and Apply stays idle', async () => {
+    const f = fixture();
+    const v = await f.openManage([...SAMPLE, state('Delta', 'partial', {target: 'off', detail: 'A window remains open'})]);
+    assert.deepEqual(f.requests[0].argv.slice(-2), ['list', '--json']);
+    assert.equal(f.dialog.isOpen, true);
+    assert.deepEqual(plainJson(v.rows.map(row => [row.workspace.name, row.toggle.state])), [
+        ['Alpha', true], ['Bravo', true], ['Charlie', false], ['Delta', false],
+    ]);
+    assert.equal(v.rows[0].button.reactive, false);
+    assert.equal(v.rows[1].button.reactive, true);
+    assert.equal(v.m.rows.children[3].children[0].children[0].children[1].text, 'partial');
+    assert.equal(v.m.rows.children[3].children[0].children[1].text, 'A window remains open');
+    // A partial row always needs a step, so Apply is available straight away.
+    assert.equal(v.apply.reactive, true);
+    v.rows[0].button.emit('clicked');
+    assert.equal(v.rows[0].toggle.state, true);
+    v.rows[3].button.emit('clicked');
+    assert.equal(v.rows[3].toggle.state, true);
+    v.rows[1].button.emit('clicked');
+    assert.equal(v.rows[1].toggle.state, false);
+    assert.equal(f.requests.length, 1);
+});
+
+test('Apply is inactive without changes and for a busy or failing backend', async () => {
+    const f = fixture();
+    let v = await f.openManage(SAMPLE);
+    assert.equal(v.apply.reactive, false);
+    v.apply.action();
+    assert.equal(f.requests.length, 1);
+    v.rows[2].button.emit('clicked');
+    assert.equal(v.apply.reactive, true);
+    v.rows[2].button.emit('clicked');
+    assert.equal(v.apply.reactive, false);
+    f.dialog.buttons[0].action();
+    assert.equal(f.dialog.isOpen, false);
+
+    f.manage.emit('activate');
+    await f.report(SAMPLE, true);
+    v = f.manageView;
+    assert.match(v.message.text, /in progress/);
+    assert.equal(v.apply.reactive, false);
+    assert.equal(v.rows[1].button.reactive, false);
+    assert.equal(f.timers.size, 1);
+    assert.equal(f.icon.visible, true);
+    assert.equal(f.icon.icon_name, 'content-loading-symbolic');
+    f.fireTimer();
+    await f.report(SAMPLE, false);
+    assert.equal(f.manageView.apply.reactive, false);
+    assert.equal(f.icon.visible, false);
+    assert.equal(f.timers.size, 0);
+});
+
+test('Apply runs offs then ons in order with progress, continuing after a failure', async () => {
     const f = fixture();
     const name = '--example $(touch "fixture")';
-    f.button.menu.setOpen(true);
-    await f.report([{name, state: 'on'}]);
-    const original = f.rows.items[0];
-    original.toggle();
-    assert.equal(original.state, true);
-    assert.equal(f.rows.sensitive, false);
-    assert.match(f.notice.label.text, /Turning off/);
+    const v = await f.openManage([state('Alpha', 'on', {primary: true}), state(name, 'on'),
+        state('Charlie', 'off'), state('Delta', 'on')]);
+    v.rows[1].button.emit('clicked');
+    v.rows[2].button.emit('clicked');
+    v.rows[3].button.emit('clicked');
+    assert.equal(f.requests.length, 1);
+    v.apply.action();
+    assert.equal(f.requests.length, 2);
     assert.deepEqual(f.requests[1].argv, [
         '/usr/bin/timeout', '--foreground', '--kill-after=5s', '180s',
         '/synthetic/home/.local/bin/wsctl', 'workspace', 'off', '--', name,
     ]);
-    original.toggle();
+    assert.equal(f.requests[1].cancellable, null);
+    assert.equal(v.progress.visible, true);
+    assert.equal(v.progress.text, `Turning off ${name} (1/3)…`);
+    assert.equal(v.fill.scale_x, 0.5 / 3);
+    assert.equal(v.close.label, 'Close');
+    assert.equal(v.rows[3].button.reactive, false);
+    assert.equal(v.apply.reactive, false);
+    assert.equal(f.icon.icon_name, 'content-loading-symbolic');
+    v.apply.action();
     assert.equal(f.requests.length, 2);
 
     f.requests[1].reply(3, '', 'A window remains open');
     await settled();
-    await f.report([{name, state: 'partial', target: 'off', detail: 'A window remains open'}]);
-    assert.match(f.notice.label.text, /incomplete/);
-    assert.match(f.rows.items[0].label.text, /Partial · Retry turning off/);
-    assert.equal(f.rows.items[1].label.text, 'A window remains open');
-    assert.match(f.rows.items[2].label.text, /restore closed windows/);
-    f.rows.items[0].activate();
-    assert.deepEqual(f.requests.at(-1).argv.slice(-3), ['off', '--', name]);
-    f.requests.at(-1).reply(0, '', '');
+    assert.equal(f.requests.length, 3);
+    assert.deepEqual(f.requests[2].argv.slice(-3), ['off', '--', 'Delta']);
+    assert.equal(v.progress.text, 'Turning off Delta (2/3)…');
+    assert.equal(v.fill.scale_x, 1.5 / 3);
+    f.requests[2].reply(1, '', 'boom');
     await settled();
-    await f.report([{name, state: 'off'}]);
-    assert.equal(f.rows.items[0].state, false);
-    assert.equal(f.notice.visible, false);
-    f.rows.items[0].toggle();
-    assert.deepEqual(f.requests.at(-1).argv.slice(-3), ['on', '--', name]);
+    assert.deepEqual(f.requests[3].argv.slice(-3), ['on', '--', 'Charlie']);
+    assert.equal(v.progress.text, 'Turning on Charlie (3/3)…');
+    assert.equal(v.fill.scale_x, 2.5 / 3);
+    f.requests[3].reply(0, '', '');
+    await settled();
+    assert.deepEqual(f.requests[4].argv.slice(-2), ['list', '--json']);
+    assert.equal(v.fill.scale_x, 1);
+    assert.match(v.message.text, /was incomplete\. Could not turn off Delta\. boom/);
+    assert.equal(v.progress.visible, false);
+    assert.equal(v.close.label, 'Cancel');
+    // The dialog is open, so the user has seen the summary.
+    assert.equal(f.icon.visible, false);
+    await f.report([state('Alpha', 'on', {primary: true}), state(name, 'partial', {target: 'off'}),
+        state('Charlie', 'on'), state('Delta', 'on')]);
+    assert.equal(f.manageView.rows[1].toggle.state, false);
+    assert.match(f.manageView.message.text, /incomplete/);
 });
 
-test('busy from another client disables controls and polls only with the menu open', async () => {
+test('successful Apply reports an update and clears the error icon', async () => {
     const f = fixture();
-    f.button.menu.setOpen(true);
-    await f.report([{name: 'Writing', state: 'partial', target: 'on'}], true);
-    assert.equal(f.rows.sensitive, false);
-    assert.match(f.notice.label.text, /in progress/);
-    assert.equal(f.timers.size, 1);
-    f.rows.items[0].activate();
-    assert.equal(f.requests.length, 1);
-    f.button.menu.setOpen(false);
-    assert.equal(f.timers.size, 0);
-    f.button.menu.setOpen(true);
-    await f.report([{name: 'Writing', state: 'on'}]);
-    assert.equal(f.rows.sensitive, true);
-    assert.equal(f.timers.size, 0);
+    const v = await f.openManage(SAMPLE);
+    v.rows[2].button.emit('clicked');
+    v.apply.action();
+    f.requests[1].reply(0, '', '');
+    await settled();
+    assert.equal(v.message.text, 'Workspaces updated.');
+    await f.report([...SAMPLE.slice(0, 2), state('Charlie', 'on')]);
+    assert.equal(f.icon.visible, false);
+    assert.equal(f.manageView.apply.reactive, false);
 });
 
-test('standalone and malformed responses leave no actionable workspace controls', async () => {
+test('Close hides the dialog while the queue continues and Manage shows the same progress', async () => {
     const f = fixture();
-    f.button.menu.setOpen(true);
+    const v = await f.openManage(SAMPLE);
+    v.rows[1].button.emit('clicked');
+    v.rows[2].button.emit('clicked');
+    v.apply.action();
+    v.close.action();
+    assert.equal(f.dialog.isOpen, false);
+    assert.equal(f.icon.visible, true);
+    assert.equal(f.icon.icon_name, 'content-loading-symbolic');
+    assert.match(f.button.accessible_name, /Turning off Bravo \(1\/2\)/);
+    f.manage.emit('activate');
+    assert.equal(f.dialog.isOpen, true);
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.manageView.progress.text, 'Turning off Bravo (1/2)…');
+    f.requests[1].reply(0, '', '');
+    await settled();
+    assert.equal(f.requests.length, 3);
+    assert.deepEqual(f.requests[2].argv.slice(-3), ['on', '--', 'Charlie']);
+    f.manage.emit('activate');
+    assert.equal(f.requests.length, 3);
+});
+
+test('without wsctl the menu still switches and Manage reports the error', async () => {
+    const f = fixture();
+    f.manage.emit('activate');
     f.requests[0].reply(127, '', 'wsctl missing');
     await settled();
-    assert.match(f.notice.label.text, /require Workspace State/);
-    assert.equal(f.rows.items.length, 0);
-    f.button.menu.setOpen(false);
+    const v = f.manageView;
+    assert.match(v.message.text, /require Workspace State/);
+    assert.equal(v.rows.length, 0);
+    assert.equal(v.apply.reactive, false);
+    assert.equal(f.icon.icon_name, 'dialog-warning-symbolic');
+    assert.equal(f.icon.visible, true);
     f.button.menu.setOpen(true);
-    await f.report([{name: 'invalid\0name', state: 'on'}]);
-    assert.match(f.notice.label.text, /invalid workspace row/);
-    assert.equal(f.rows.items.length, 0);
-    assert.throws(() => f.normalizeWorkspaceList({workspaces: [
-        {name: 'Writing', state: 'off'}, {name: 'Writing', state: 'on'},
-    ]}), /invalid workspace row/);
+    f.rows[2].emit('activate');
+    f.flush();
+    assert.equal(f.label, 'Charlie');
+    assert.deepEqual(f.names, ['Alpha', 'Bravo', 'Charlie']);
 });
 
-test('disable cancels an outstanding list and leaves an accepted transition with the backend', async () => {
-    const reading = fixture();
-    reading.button.menu.setOpen(true);
-    reading.switches.destroy();
-    assert.equal(reading.requests[0].cancellable.cancelled, true);
-    assert.equal(reading.statusArea['workspace-switches'], undefined);
-    await reading.report([{name: 'Late status', state: 'on'}]);
-    assert.equal(reading.rows.items.length, 0);
+test('malformed lists leave Apply unavailable', async () => {
+    const f = fixture();
+    f.manage.emit('activate');
+    await f.report([{name: 'invalid\0name', state: 'on'}]);
+    assert.match(f.manageView.message.text, /invalid workspace row/);
+    assert.equal(f.manageView.apply.reactive, false);
+    assert.throws(() => f.normalizeWorkspaceList({workspaces: [state('Alpha', 'off'), state('Alpha', 'on')]}),
+        /invalid workspace row/);
+    assert.throws(() => f.normalizeWorkspaceList({workspaces: [{name: 'Alpha', state: 'on', primary: 'yes'}]}),
+        /invalid workspace row/);
+});
 
-    const changing = fixture();
-    changing.button.menu.setOpen(true);
-    await changing.report([{name: 'Writing', state: 'partial'}]);
-    changing.rows.items[0].activate();
-    const operation = changing.requests.at(-1);
-    assert.deepEqual(operation.argv.slice(-3), ['on', '--', 'Writing']);
-    changing.switches.destroy();
-    assert.equal(operation.cancellable, null);
+test('hiding the indicator closes the dialog and destroy detaches everything', async () => {
+    const f = fixture();
+    const v = await f.openManage(SAMPLE);
+    v.rows[1].button.emit('clicked');
+    f.switches.setVisible(false);
+    assert.equal(f.dialog.isOpen, false);
+    f.switches.setVisible(true);
+    f.button.menu.setOpen(true);
+    assert.equal(f.gnome.workspaces[0].handlerCount, 2);
+    f.manage.emit('activate');
+    const dialog = f.dialog;
+    assert.equal(dialog.isOpen, true);
+    f.switches.destroy();
+    assert.equal(dialog.destroyed, true);
+    assert.equal(f.manager.handlerCount, 0);
+    assert.equal(f.settings.handlerCount, 0);
+    assert.equal(f.gnome.workspaces[0].handlerCount, 0);
+    assert.equal(f.statusArea['workspace-switches'], undefined);
+    assert.equal(f.requests[0].cancellable.cancelled, true);
+});
+
+test('destroy during Apply leaves the accepted step with the backend and starts no more', async () => {
+    const f = fixture();
+    const v = await f.openManage(SAMPLE);
+    v.rows[1].button.emit('clicked');
+    v.rows[2].button.emit('clicked');
+    v.apply.action();
+    const operation = f.requests.at(-1);
+    f.switches.destroy();
     operation.reply(0, '', '');
     await settled();
-    assert.equal(changing.requests.length, 2);
+    assert.equal(f.requests.length, 2);
+});
+
+test('rows the user did not touch follow a fresh list and touched rows keep their wanted value', async () => {
+    const f = fixture();
+    // Another client is still turning Charlie on while Manage opens.
+    let v = await f.openManage([state('Alpha', 'on', {primary: true}), state('Bravo', 'on'),
+        state('Charlie', 'off')], true);
+    assert.equal(v.rows[2].toggle.state, false);
+    assert.equal(v.apply.reactive, false);
+    f.fireTimer();
+    await f.report([state('Alpha', 'on', {primary: true}), state('Bravo', 'on'), state('Charlie', 'on')]);
+    v = f.manageView;
+    assert.equal(v.rows[2].toggle.state, true);
+    assert.equal(v.apply.reactive, false, 'no unrequested step may appear');
+
+    v.rows[1].button.emit('clicked');
+    assert.equal(v.apply.reactive, true);
+    f.switches._loadList();
+    await f.report([state('Alpha', 'on', {primary: true}), state('Bravo', 'on'), state('Charlie', 'off')]);
+    v = f.manageView;
+    assert.deepEqual(plainJson(v.rows.map(row => row.toggle.state)), [true, false, false]);
+    v.apply.action();
+    assert.deepEqual(f.requests.at(-1).argv.slice(-3), ['off', '--', 'Bravo']);
+});
+
+test('Cancel discards edits made earlier', async () => {
+    const f = fixture();
+    let v = await f.openManage(SAMPLE);
+    v.rows[1].button.emit('clicked');
+    v.close.action();
+    f.manage.emit('activate');
+    await f.report(SAMPLE);
+    v = f.manageView;
+    assert.equal(v.rows[1].toggle.state, true);
+    assert.equal(v.apply.reactive, false);
+});
+
+test('an error summary survives Close and the warning icon stays until it is shown', async () => {
+    const f = fixture();
+    const v = await f.openManage(SAMPLE);
+    v.rows[1].button.emit('clicked');
+    v.apply.action();
+    v.close.action();
+    f.requests[1].reply(1, '', 'boom');
+    await settled();
+    await f.report([...SAMPLE.slice(0, 2), state('Charlie', 'off')]);
+    assert.equal(f.icon.visible, true);
+    assert.equal(f.icon.icon_name, 'dialog-warning-symbolic');
+    assert.match(f.button.accessible_name, /Could not turn off Bravo/);
+    f.manage.emit('activate');
+    assert.match(f.manageView.message.text, /Could not turn off Bravo\. boom/);
+    assert.equal(f.icon.visible, false);
+    await f.report(SAMPLE);
+    assert.match(f.manageView.message.text, /boom/);
+    f.dialog.buttons[0].action();
+    f.manage.emit('activate');
+    assert.match(f.manageView.message.text, /boom/);
+    await f.report(SAMPLE);
+    f.manageView.rows[1].button.emit('clicked');
+    f.manageView.apply.action();
+    assert.equal(f.manageView.message.text, '');
+});
+
+test('a busy backend is polled without the dialog, for a bounded time', async () => {
+    const f = fixture();
+    f.manage.emit('activate');
+    await f.report(SAMPLE, true);
+    f.dialog.buttons[0].action();
+    assert.equal(f.dialog.isOpen, false);
+    assert.equal(f.icon.icon_name, 'content-loading-symbolic');
+    assert.equal(f.timers.size, 1);
+    f.fireTimer();
+    await f.report(SAMPLE, true);
+    assert.equal(f.timers.size, 1);
+    f.fireTimer();
+    await f.report(SAMPLE, false);
+    assert.equal(f.icon.visible, false);
+    assert.equal(f.timers.size, 0);
+
+    f.manage.emit('activate');
+    await f.report(SAMPLE, true);
+    f.clock.us += 11 * 60 * 1000000;
+    f.fireTimer();
+    await f.report(SAMPLE, true);
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.icon.icon_name, 'dialog-warning-symbolic');
+    assert.match(f.button.accessible_name, /busy for over 10 minutes/);
+
+    f.manage.emit('activate');
+    await f.report(SAMPLE, true);
+    assert.equal(f.timers.size, 1);
+    f.switches.destroy();
+    assert.equal(f.timers.size, 0);
+});
+
+test('the primary workspace is locked on only while it is on and never changes on its own', async () => {
+    const f = fixture();
+    let v = await f.openManage([state('Alpha', 'off', {primary: true}), state('Bravo', 'on')]);
+    assert.equal(v.rows[0].toggle.state, false);
+    assert.equal(v.rows[0].button.reactive, true);
+    assert.equal(v.apply.reactive, false);
+    v.rows[0].button.emit('clicked');
+    assert.equal(v.rows[0].toggle.state, true);
+    v.apply.action();
+    assert.deepEqual(f.requests.at(-1).argv.slice(-3), ['on', '--', 'Alpha']);
+    f.requests.at(-1).reply(0, '', '');
+    await settled();
+    await f.report([state('Alpha', 'on', {primary: true}), state('Bravo', 'on')]);
+    v = f.manageView;
+    assert.equal(v.rows[0].button.reactive, false);
+
+    const partial = fixture();
+    v = await partial.openManage([state('Alpha', 'partial', {primary: true, target: 'off'}), state('Bravo', 'on')]);
+    assert.equal(v.rows[0].toggle.state, false);
+    assert.equal(v.apply.reactive, false);
+
+    // Without a flag the first row is primary only while it is on.
+    const rows = f.normalizeWorkspaceList({workspaces: [state('Alpha', 'off'), state('Bravo', 'on')]}).workspaces;
+    assert.deepEqual(plainJson(f.workspaceChanges(rows, new Map([['Alpha', false], ['Bravo', false]]))),
+        [{target: 'off', name: 'Bravo'}]);
+});
+
+test('a locked session pauses the queue before the next step and resumes after unlock', async () => {
+    const f = fixture();
+    const v = await f.openManage(SAMPLE);
+    v.rows[1].button.emit('clicked');
+    v.rows[2].button.emit('clicked');
+    v.apply.action();
+    assert.equal(f.requests.length, 2);
+    f.session.isLocked = true;
+    f.requests[1].reply(0, '', '');
+    await settled();
+    assert.equal(f.requests.length, 2);
+    assert.match(v.progress.text, /Paused while the screen is locked \(2\/2\)/);
+    assert.equal(f.timers.size, 1);
+    f.fireTimer();
+    await settled();
+    assert.equal(f.requests.length, 2);
+    f.session.isLocked = false;
+    f.fireTimer();
+    await settled();
+    assert.equal(f.requests.length, 3);
+    assert.deepEqual(f.requests[2].argv.slice(-3), ['on', '--', 'Charlie']);
+    f.requests[2].reply(0, '', '');
+    await settled();
+    assert.equal(v.message.text, 'Workspaces updated.');
+    f.switches.destroy();
 });
