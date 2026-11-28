@@ -18,16 +18,18 @@ after receiving a valid report for that login.
 
 ## Switch workspaces
 
-The top bar shows the name of the current GNOME workspace. Open it to see every
-workspace with its number and up to four application icons. Select a row, press
-**1** to **9**, or scroll over the button to switch workspaces. This part uses
+The left side of the top bar, after Activities, shows the name of the current
+GNOME workspace. Open it to see every workspace with its number and up to four
+application icons. Select a row, press **1** to **9**, or scroll over the button
+to switch workspaces. This part uses
 only GNOME and works without Workspace State.
 
 Choose **Manage…** to open the **Workspaces** dialog. Each row has a switch for
 a named workspace; the primary workspace (the one marked primary, or the first
 one while it is on) cannot be turned off. Changing a switch only sets the wanted state. Select **Apply** to turn the
 workspaces off first and then on, one at a time, with a progress bar. A step
-that fails does not stop the rest, and the summary lists the problems. **Close**
+that fails does not stop the rest. When every step succeeds the dialog closes
+itself; otherwise it stays open and the summary lists the problems. **Close**
 hides the dialog without stopping the work; the top-bar icon shows progress.
 
 A **partial** row has an unfinished change and always needs **Apply**; its
