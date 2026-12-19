@@ -46,6 +46,83 @@ function normalizeWorkspaceList(value) {
     return {workspaces, busy: value.busy === true};
 }
 
+// Lifecycle IDs are the backend's stable identifiers, never GNOME indices or
+// arbitrary command arguments. A malformed enabled report must fail closed.
+const LIFECYCLE_STATES = ['active', 'background', 'parked'];
+const LIFECYCLE_ID = /^[a-z][a-z0-9_-]{0,47}$/;
+const LIFECYCLE_OBSERVED = [...LIFECYCLE_STATES, 'partial', 'unknown'];
+const LIFECYCLE_PHASES = ['idle', 'parking', 'opening', 'prioritizing'];
+
+function normalizeLifecycleList(value) {
+    if (value?.version !== 1 || typeof value.enabled !== 'boolean' || typeof value.busy !== 'boolean' ||
+        !Array.isArray(value.workspaces) || value.workspaces.length > 128 ||
+        !Array.isArray(value.profiles) || value.profiles.length > 64)
+        throw new Error('Workspace State returned an invalid lifecycle list.');
+    const ids = new Set();
+    const names = new Set();
+    const profiles = new Set();
+    for (const id of value.profiles) {
+        if (typeof id !== 'string' || !LIFECYCLE_ID.test(id) || profiles.has(id))
+            throw new Error('Workspace State returned an invalid desktop profile.');
+        profiles.add(id);
+    }
+    const workspaces = value.workspaces.map(workspace => {
+        const {id, name, desired, observed, phase, detail, windows, runtime, checkpoint} = workspace ?? {};
+        if (typeof id !== 'string' || !LIFECYCLE_ID.test(id) || ids.has(id) ||
+            typeof name !== 'string' || !name.trim() || /[\p{Cc}\p{Bidi_Control}]/u.test(name) ||
+            name.length > 512 || names.has(name.toLowerCase()) ||
+            ![...LIFECYCLE_STATES, 'unknown'].includes(desired) || !LIFECYCLE_OBSERVED.includes(observed) ||
+            !LIFECYCLE_PHASES.includes(phase) || typeof detail !== 'string' ||
+            (windows !== undefined && (!Number.isSafeInteger(windows) || windows < 0)) ||
+            !Array.isArray(runtime) || runtime.length > 128 || typeof checkpoint !== 'boolean')
+            throw new Error('Workspace State returned an invalid lifecycle row.');
+        ids.add(id);
+        names.add(name.toLowerCase());
+        const units = new Set();
+        const owned = runtime.map(unit => {
+            if (typeof unit?.id !== 'string' || !LIFECYCLE_ID.test(unit.id) || units.has(unit.id) ||
+                !['running', 'stopped', 'unknown'].includes(unit.state))
+                throw new Error('Workspace State returned an invalid runtime unit.');
+            units.add(unit.id);
+            // Missing or contradictory population evidence is not proof of a
+            // stopped/running unit; the UI must not promise released resources.
+            const populated = unit.measured?.populated;
+            const state = (unit.state === 'stopped' && populated === false) ||
+                (unit.state === 'running' && populated === true) ? unit.state : 'unknown';
+            return {id: unit.id, state, detail: workspaceMessage(unit.detail)};
+        });
+        return {id, name, desired, observed, phase, detail: workspaceMessage(detail),
+            windows: windows ?? null, runtime: owned, checkpoint};
+    });
+    return {enabled: value.enabled, busy: value.busy, profiles: [...profiles], workspaces};
+}
+
+function lifecycleStateLabel(state) {
+    return state[0].toUpperCase() + state.slice(1);
+}
+
+function lifecycleRuntimeSummary(workspace) {
+    const counts = {running: 0, stopped: 0, unknown: 0};
+    for (const unit of workspace.runtime)
+        counts[unit.state]++;
+    const windows = workspace.windows === null ? 'Windows: unknown' : `Windows: ${workspace.windows}`;
+    const recipe = workspace.checkpoint ? 'Checkpoint: recorded' : 'Checkpoint: unavailable';
+    const units = workspace.runtime.length ?
+        `Owned units: ${counts.running} running, ${counts.stopped} stopped, ${counts.unknown} unknown` :
+        'No owned units reported';
+    return `${windows} · ${recipe} · ${units}`;
+}
+
+function lifecycleChanges(workspaces, desired, touched, profile) {
+    if (profile)
+        return [{profile, name: profile}];
+    return workspaces.filter(workspace => touched.has(workspace.id) &&
+        LIFECYCLE_STATES.includes(workspace.desired) && LIFECYCLE_STATES.includes(desired.get(workspace.id)) &&
+        (desired.get(workspace.id) !== workspace.desired || workspace.observed !== workspace.desired ||
+            workspace.phase !== 'idle')).map(workspace => ({id: workspace.id, name: workspace.name,
+        target: desired.get(workspace.id)}));
+}
+
 // The flagged row is primary; without a flag the first row is, but only while it is on.
 function primaryWorkspace(workspaces) {
     const flagged = workspaces.find(workspace => workspace.primary);
@@ -475,4 +552,5 @@ export {
     overallFraction, normalizeAlerts, safeGcName, gcTimestamp,
     normalizeGcProfiles, gcProfilePresentation, gcEventTime, hudBounds,
     normalizeWorkspaceList, workspaceMessage, primaryWorkspace, defaultDesired, workspaceChanges,
+    LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleRuntimeSummary, lifecycleChanges,
 };

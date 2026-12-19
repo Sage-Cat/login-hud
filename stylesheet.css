@@ -431,3 +431,24 @@
     border-radius: 4px;
     background-color: #e95420;
 }
+
+.workspace-manage-profiles,
+.workspace-manage-choices {
+    spacing: 6px;
+}
+
+.workspace-manage-profiles {
+    margin-bottom: 10px;
+}
+
+.workspace-manage-choice {
+    padding: 5px 9px;
+    border-radius: 6px;
+    border: 1px solid rgba(128, 128, 128, 0.55);
+}
+
+.workspace-manage-chosen {
+    border: 2px solid #e95420;
+    padding: 4px 8px;
+    font-weight: bold;
+}
