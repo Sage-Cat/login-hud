@@ -786,6 +786,7 @@ class WorkspaceSwitchMenu {
         this._windowSignals = [];
         this._job = null;
         this._verification = null;
+        this._manageView = 0;
         this._summary = '';
         this._lastError = '';
         this._listError = '';
@@ -1251,8 +1252,7 @@ class WorkspaceSwitchMenu {
         const steps = this._changes();
         const lifecycle = this._mode === 'lifecycle';
         const profileWorkspaces = lifecycle ? this._rowsData.map(workspace => workspace.id) : [];
-        const manage = this._manage;
-        const view = manage?.view;
+        const view = this._manageView;
         const errors = [];
         let expected = steps;
         const job = this._job = {steps, index: 0, done: 0};
@@ -1314,19 +1314,15 @@ class WorkspaceSwitchMenu {
         if (!errors.length && !lifecycle)
             this._hideManage();
         this._syncAll();
-        if (lifecycle && !errors.length && !job.cancelled && this._manage === manage && manage?.view === view)
-            this._verification = {manage, view, expected, profile: Boolean(steps[0].profile)};
+        if (lifecycle && !errors.length)
+            this._verification = {view, expected, profile: Boolean(steps[0].profile)};
         await this._loadList({reset: true});
     }
 
     _finishVerification(verification, refreshed) {
         if (!verification || this._verification !== verification)
             return;
-        const {manage, view, expected, profile} = verification;
-        if (this._manage !== manage || manage.view !== view) {
-            this._verification = null;
-            return;
-        }
+        const {view, expected, profile} = verification;
         // Reuse bounded status polling if another backend operation is busy.
         // Only an authoritative idle report can confirm these exact targets.
         if (refreshed && this._backendBusy)
@@ -1339,10 +1335,13 @@ class WorkspaceSwitchMenu {
         const changedProfileMembership = profile && this._rowsData.length !== expected.length;
         if (!refreshed || this._mode !== 'lifecycle' || this._listError || unverified || changedProfileMembership) {
             this._summary = 'The updated workspace list did not confirm the requested states. Review the observed state before retrying.';
-            this._lastError = manage.open ? '' : this._summary;
+            this._lastError = this._manage?.open ? '' : this._summary;
             return;
         }
-        this._hideManage();
+        // Verify the completed operation even if its dialog was reopened, but
+        // only close the view from which the operation was originally sent.
+        if (this._manageView === view)
+            this._hideManage();
     }
 
     // Manage dialog
@@ -1361,8 +1360,7 @@ class WorkspaceSwitchMenu {
             if (!manage.dialog.open(global.get_current_time()))
                 return;
             manage.open = true;
-            manage.view++;
-            this._verification = null;
+            this._manageView++;
         }
         // A problem summary stays until the next Apply; seeing it clears the warning icon.
         this._lastError = '';
@@ -1405,7 +1403,7 @@ class WorkspaceSwitchMenu {
         for (const child of [title, message, scroll, progressLabel, track])
             dialog.contentLayout.add_child(child);
         const manage = this._manage = {
-            dialog, message, rows, profileRows, progressLabel, track, fill, open: false, view: 0, controls: [], profileControls: [],
+            dialog, message, rows, profileRows, progressLabel, track, fill, open: false, controls: [], profileControls: [],
         };
         dialog.connect('closed', () => {
             manage.open = false;
@@ -1414,7 +1412,6 @@ class WorkspaceSwitchMenu {
             if (this._manage !== manage)
                 return;
             this._manage = null;
-            this._verification = null;
             this._cancelList();
             this._clearPoll();
             if (this._job) {
@@ -1423,6 +1420,10 @@ class WorkspaceSwitchMenu {
             }
             this._touched.clear();
             this._selectedProfile = null;
+            if (this._verification) {
+                this._lastError = 'Workspace operation completed; open Manage to verify its current state.';
+                this._syncStatus();
+            }
         });
         manage.closeButton = dialog.addButton({
             label: 'Cancel', key: Clutter.KEY_Escape, action: () => this._hideManage(),

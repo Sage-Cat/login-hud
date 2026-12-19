@@ -124,17 +124,25 @@ function lifecycleChanges(workspaces, desired, touched, profile) {
         LIFECYCLE_STATES.indexOf(b.target) - LIFECYCLE_STATES.indexOf(a.target));
 }
 
+function parseLifecycleReceipt(stdout, kind) {
+    try {
+        return JSON.parse(stdout);
+    } catch {
+        throw new Error(`Workspace State returned an invalid ${kind} receipt; the result is unconfirmed.`);
+    }
+}
+
 // Successful commands return a receipt; the follow-up list independently checks
 // whether those exact requested states still agree with actual observations.
 function verifyLifecycleSet(stdout, step) {
-    const receipt = JSON.parse(stdout);
+    const receipt = parseLifecycleReceipt(stdout, 'transition');
     if (receipt?.id !== step.id || receipt.desired !== step.target ||
         receipt.observed !== step.target || receipt.phase !== 'idle')
         throw new Error('Workspace State returned an unverified transition receipt.');
 }
 
 function lifecycleProfileTargets(stdout, ids) {
-    const receipts = JSON.parse(stdout);
+    const receipts = parseLifecycleReceipt(stdout, 'profile');
     if (!receipts || Array.isArray(receipts) || typeof receipts !== 'object' ||
         Object.keys(receipts).length !== ids.length)
         throw new Error('Workspace State returned an incomplete profile receipt.');

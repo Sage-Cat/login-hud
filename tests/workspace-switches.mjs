@@ -1128,8 +1128,10 @@ test('profile verification requires exact ID membership and receipt target state
         if (rows !== PROFILE_ROWS)
             assert.match(f.manageView.message.text, /did not confirm/);
     }
-    for (const output of ['{}', profileReceipt({alpha: 'active', bravo: 'active', delta: 'parked'}),
-        JSON.stringify({alpha: {state: 'verified'}, bravo: {state: 'verified'}, charlie: {state: 'verified'}})]) {
+    for (const output of ['{}', 'invalid JSON', profileReceipt({alpha: 'active', bravo: 'active', delta: 'parked'}),
+        JSON.stringify({alpha: {state: 'verified'}, bravo: {state: 'verified'}, charlie: {state: 'verified'}}),
+        JSON.stringify(Object.fromEntries(Object.entries(PROFILE_TARGETS).map(([id, desired]) =>
+            [id, {state: id === 'alpha' ? 'failed' : 'verified', desired}])))]) {
         const f = fixture({legacy: false});
         const v = await openLifecycle(f);
         v.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
@@ -1249,4 +1251,63 @@ test('closing and reopening the same modal supersedes the original profile verif
     assert.equal(f.dialog.isOpen, true);
     choose(f.manageView, 0, 'parked');
     assert.equal(f.manageView.apply.reactive, true);
+});
+
+test('reopening Manage during an accepted mutation preserves verification without auto-closing the new view', async () => {
+    for (const destroy of [false, true]) {
+        for (const matches of [false, true]) {
+            const f = fixture({legacy: false});
+            const v = await openLifecycle(f);
+            choose(v, 0, 'background');
+            v.apply.action();
+            const accepted = f.requests.at(-1);
+            if (destroy)
+                f.dialog.destroy();
+            else
+                v.close.action();
+            f.manage.emit('activate');
+            assert.equal(f.dialog.isOpen, true);
+            assert.equal(f.requests.at(-1), accepted);
+            accepted.reply(0, receipt('alpha', 'background'), '');
+            await settled();
+            const rows = matches ? [lifecycleRow('alpha', 'Alpha', 'background'), ...LIFECYCLE_SAMPLE.slice(1)] : LIFECYCLE_SAMPLE;
+            await f.lifecycleReport(rows);
+            assert.equal(f.dialog.isOpen, true);
+            if (matches)
+                assert.equal(f.manageView.message.text, '');
+            else
+                assert.match(f.manageView.message.text, /did not confirm the requested states/);
+        }
+    }
+});
+
+test('unconfirmed accepted operation while Manage is closed appears in the panel status', async () => {
+    for (const destroy of [false, true]) {
+        const f = fixture({legacy: false});
+        const v = await openLifecycle(f);
+        choose(v, 0, 'background');
+        v.apply.action();
+        const accepted = f.requests.at(-1);
+        if (destroy)
+            f.dialog.destroy();
+        else
+            v.close.action();
+        accepted.reply(0, receipt('alpha', 'background'), '');
+        await settled();
+        await f.lifecycleReport(LIFECYCLE_SAMPLE);
+        assert.equal(f.icon.icon_name, 'dialog-warning-symbolic');
+        assert.match(f.button.accessible_name, /did not confirm the requested states/);
+    }
+});
+
+test('invalid JSON transition receipt reports an unconfirmed result', async () => {
+    const f = fixture({legacy: false});
+    const v = await openLifecycle(f);
+    choose(v, 0, 'background');
+    v.apply.action();
+    f.requests.at(-1).reply(0, 'unexpected output', '');
+    await settled();
+    await f.lifecycleReport([lifecycleRow('alpha', 'Alpha', 'background'), ...LIFECYCLE_SAMPLE.slice(1)]);
+    assert.equal(f.dialog.isOpen, true);
+    assert.match(f.manageView.message.text, /invalid transition receipt; the result is unconfirmed/);
 });

@@ -82,9 +82,10 @@ A busy backend disables all choices; the existing bounded status refresh waits
 for it to become idle. A failed or partial operation keeps its summary and
 refreshes authoritative state. A successful lifecycle operation closes the
 dialog only when its operation receipt and a refreshed idle list verify the
-exact requested states. A busy result is checked again through the existing
-bounded status refresh. A missing or inconsistent receipt stops unsubmitted
-steps and refreshes the state before any retry. Cancel discards unsubmitted
+exact requested states. Reopening Manage during an operation preserves result
+verification and keeps the reopened dialog visible. A busy result is checked
+again through the existing bounded status refresh. A missing or inconsistent
+receipt stops unsubmitted steps and refreshes the state before any retry. Cancel discards unsubmitted
 selections. Close during an accepted operation leaves it running. Destroying
 the dialog or disabling the extension cancels pending list reads and starts
 no further queued steps. Lifecycle mutations use the backend’s operational
