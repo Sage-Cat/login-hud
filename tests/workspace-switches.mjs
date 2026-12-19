@@ -33,6 +33,41 @@ class Actor {
     get handlerCount() { return this.handlers.size; }
 }
 
+// Model the GNOME 46 BarLevel property and Slider drag lifecycle. The
+// production subclass provides snapping, keyboard and accessible behavior.
+class NativeSlider extends Actor {
+    constructor(value) {
+        super({reactive: true, can_focus: true});
+        this._accessible = {};
+        this._dragging = false;
+        this._value = 0;
+        this.value = value;
+    }
+    get value() { return this._value; }
+    set value(value) {
+        value = Math.max(0, Math.min(1, value));
+        if (value !== this._value) {
+            this._value = value;
+            this.emit('notify::value');
+        }
+    }
+    get_accessible() { return this._accessible; }
+    get_text_direction() { return this.textDirection ?? 'ltr'; }
+    vfunc_key_press_event() { return false; }
+    vfunc_key_release_event() { return false; }
+    startDrag(value) {
+        this._dragging = true;
+        this.emit('drag-begin');
+        this.value = value;
+    }
+    _endDragging() {
+        if (this._dragging) {
+            this._dragging = false;
+            this.emit('drag-end');
+        }
+    }
+}
+
 function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = true, spawnError = false} = {}) {
     const requests = [];
     const probes = [];
@@ -126,12 +161,16 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
     const context = {
         Extension: class {},
         console: {warn() {}},
-        GObject: {registerClass: cls => cls},
+        GObject: {registerClass: (...args) => args.at(-1)},
+        Slider: NativeSlider,
         Clutter: {
-            ActorAlign: {CENTER: 'center', FILL: 'fill'},
+            ActorAlign: {CENTER: 'center', FILL: 'fill', START: 'start', END: 'end'},
+            TextDirection: {LTR: 'ltr', RTL: 'rtl'},
             BinLayout: class {},
             ScrollDirection: {UP: 0, DOWN: 1, LEFT: 2, RIGHT: 3, SMOOTH: 4},
             KEY_Escape: 65307, KEY_1: 49, KEY_KP_1: 65457,
+            KEY_Left: 65361, KEY_Right: 65363, KEY_Up: 65362, KEY_Down: 65364,
+            KEY_Home: 65360, KEY_End: 65367, KEY_space: 32, KEY_Return: 65293, KEY_KP_Enter: 65421, KEY_ISO_Enter: 65076,
             EVENT_STOP: true, EVENT_PROPAGATE: false,
         },
         Gio: {
@@ -214,6 +253,7 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
     const [list, , manage] = button.menu.items;
     const f = {
         switches, button, iconCalls, requests, probes, timers, idles, clock, session, statusArea, activated, gnome, manager, settings, list, manage,
+        keys: context.Clutter,
         app, window, normalizeWorkspaceList, workspaceChanges, normalizeLifecycleList,
         get dialog() { return dialog; },
         get rows() { return list.items; },
@@ -837,6 +877,110 @@ const profileReceipt = targets => JSON.stringify(Object.fromEntries(Object.entri
     [id, {state: 'verified', desired}])));
 const choose = (view, row, state) => view.rows[row].buttons.find(choice => choice.target === state).button.emit('clicked');
 
+test('native workspace sliders expose exactly three stops and synchronized clickable labels', async () => {
+    const f = fixture({legacy: false});
+    const v = await openLifecycle(f);
+    assert.deepEqual(plainJson(v.rows.map(({slider}) => slider.value)), [0, .5, 1]);
+    const {slider, buttons} = v.rows[0];
+    assert.ok(slider instanceof NativeSlider);
+    assert.match(slider.accessible_name, /Alpha: Active/);
+    assert.match(slider.get_accessible().accessible_description, /Apply submits changes/);
+    assert.equal(slider._getMinimumIncrement(), .5);
+    slider.startDrag(.19);
+    assert.equal(slider.value, 0);
+    slider.value = .29;
+    assert.equal(slider.value, .5);
+    slider.value = .97;
+    assert.equal(slider.value, 1);
+    assert.equal(f.switches._desired.get('alpha'), 'active', 'drag must only stage the final stop');
+    assert.equal(v.apply.reactive, false);
+    assert.equal(f.requests.length, 1);
+    slider._endDragging();
+    assert.equal(f.switches._desired.get('alpha'), 'parked');
+    assert.match(slider.accessible_name, /Alpha: Parked/);
+    assert.match(buttons[2].button.accessible_name, /Parked, selected/);
+    assert.match(buttons[2].button.style_class, /workspace-manage-slider-label/);
+    assert.equal(f.requests.length, 1);
+    assert.equal(v.apply.reactive, true);
+    choose(v, 0, 'background');
+    assert.equal(slider.value, .5);
+    choose(v, 0, 'active');
+    assert.equal(slider.value, 0);
+    assert.equal(v.apply.reactive, false);
+});
+
+test('slider keyboard and ATK writes step discretely and support explicit same-state retry', async () => {
+    const f = fixture({legacy: false});
+    const v = await openLifecycle(f);
+    const alpha = v.rows[0].slider;
+    const charlie = v.rows[2].slider;
+    const press = (slider, key) => slider.vfunc_key_press_event({get_key_symbol: () => key});
+    for (const [key, value] of [[f.keys.KEY_Right, .5], [f.keys.KEY_Right, 1],
+        [f.keys.KEY_Right, 1], [f.keys.KEY_Left, .5], [f.keys.KEY_Home, 0],
+        [f.keys.KEY_End, 1], [f.keys.KEY_Down, .5], [f.keys.KEY_Up, 1]]) {
+        assert.equal(press(alpha, key), f.keys.EVENT_STOP);
+        assert.equal(alpha.value, value);
+    }
+    alpha.textDirection = 'rtl';
+    press(alpha, f.keys.KEY_Right);
+    assert.equal(alpha.value, .5);
+    alpha._setCurrentValue(null, .14);
+    assert.equal(alpha.value, 0);
+    assert.equal(f.switches._desired.get('alpha'), 'active');
+    assert.equal(v.apply.reactive, false);
+    // Boundary arrows are no-ops; explicit Space queues the incomplete state.
+    press(charlie, f.keys.KEY_Right);
+    assert.equal(v.apply.reactive, false);
+    press(charlie, f.keys.KEY_space);
+    assert.equal(v.apply.reactive, true);
+    assert.match(charlie.accessible_name, /Parked \(retry queued\)/);
+    press(charlie, f.keys.KEY_KP_Enter);
+    assert.equal(charlie.vfunc_key_release_event({get_key_symbol: () => f.keys.KEY_KP_Enter}), f.keys.EVENT_STOP);
+    assert.equal(v.apply.reactive, false);
+    assert.equal(f.requests.length, 1);
+    assert.equal(charlie.vfunc_scroll_event({}), f.keys.EVENT_PROPAGATE);
+});
+
+test('partial same-stop click retries, round-trip drag and discarded gesture do not', async () => {
+    const f = fixture({legacy: false});
+    const v = await openLifecycle(f);
+    const slider = v.rows[2].slider;
+    slider.startDrag(.95);
+    slider._endDragging();
+    assert.equal(v.apply.reactive, true);
+    slider.startDrag(.95);
+    slider._endDragging();
+    assert.equal(v.apply.reactive, false);
+    slider.startDrag(.45);
+    slider.value = .95;
+    slider._endDragging();
+    assert.equal(v.apply.reactive, false);
+    slider.startDrag(.45);
+    slider.emit('destroy');
+    assert.equal(v.apply.reactive, false);
+    assert.equal(f.requests.length, 1);
+});
+
+test('slider does not submit any of the six directed transitions before Apply', async () => {
+    const states = ['active', 'background', 'parked'];
+    for (const [fromIndex, from] of states.entries()) {
+        for (const [toIndex, to] of states.entries()) {
+            if (from === to)
+                continue;
+            const f = fixture({legacy: false});
+            const v = await openLifecycle(f, [lifecycleRow('alpha', 'Alpha', from)]);
+            const slider = v.rows[0].slider;
+            assert.equal(slider.value, fromIndex / 2);
+            slider.startDrag(toIndex / 2);
+            slider._endDragging();
+            assert.equal(f.requests.length, 1);
+            assert.equal(v.apply.reactive, true);
+            v.apply.action();
+            assert.deepEqual(f.requests.at(-1).argv.slice(-4), ['lifecycle', 'set', 'alpha', to]);
+        }
+    }
+});
+
 test('enabled lifecycle lists desired, observed and measured runtime; explicit state choices only', async () => {
     const f = fixture({legacy: false});
     const v = await openLifecycle(f);
@@ -882,7 +1026,7 @@ test('lifecycle partial retry must be explicit and busy disables individual/prof
     v.apply.action();
     assert.equal(f.requests.length, 1);
     assert.ok(v.m.profileControls.every(({button}) => !button.reactive && !button.can_focus));
-    assert.ok(v.rows.every(({choices, buttons}) => choices.visible && buttons.every(({button}) => !button.reactive)));
+    assert.ok(v.rows.every(({choices, slider, buttons}) => choices.visible && !slider.reactive && !slider.can_focus && buttons.every(({button}) => !button.reactive)));
     assert.equal(v.m.profileControls.find(item => item.id === null).button.accessible_name, 'Custom workspaces, selected');
     f.fireTimer();
     await f.lifecycleReport(LIFECYCLE_SAMPLE);
@@ -904,7 +1048,7 @@ test('desktop profile is applied as one backend operation and individual edits a
     assert.ok(v.rows.every(({choices}) => choices.visible));
     choose(v, 1, 'parked');
     professional.emit('clicked');
-    assert.ok(v.rows.every(({choices, buttons}) => !choices.visible &&
+    assert.ok(v.rows.every(({choices, slider, buttons}) => !choices.visible && !slider.reactive && !slider.can_focus &&
         buttons.every(({button}) => !button.reactive && !button.can_focus)));
     assert.equal(v.apply.reactive, true);
     assert.equal(f.requests.length, 1);
@@ -916,11 +1060,13 @@ test('desktop profile is applied as one backend operation and individual edits a
     assert.ok(v.rows.every(({choices}) => !choices.visible));
     assert.match(v.m.rows.children[1].children[1].text, /Desired: Background · Observed: Background/);
     choose(v, 1, 'active'); // a hidden choice cannot queue an individual action
+    v.rows[1].slider.value = 1;
+    assert.equal(v.rows[1].slider.value, .5);
     assert.equal(f.switches._desired.get('bravo'), 'background');
     custom.emit('clicked');
     assert.equal(custom.accessible_name, 'Custom workspaces, selected');
     assert.equal(v.apply.reactive, false, 'individual edits were discarded');
-    assert.ok(v.rows.every(({choices, buttons}) => choices.visible &&
+    assert.ok(v.rows.every(({choices, slider, buttons}) => choices.visible && slider.reactive && slider.can_focus &&
         buttons.every(({button}) => button.reactive && button.can_focus)));
     assert.match(v.rows[1].buttons.find(({target}) => target === 'background').button.accessible_name, /Background, selected/);
     gaming.emit('clicked');
