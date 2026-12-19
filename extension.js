@@ -856,6 +856,7 @@ class WorkspaceSwitchMenu {
     install() {
         this._rowsData = [];
         this._mode = null;
+        this._compactWorkspaces = false;
         this._profiles = [];
         this._selectedProfile = null;
         this._desired = new Map();
@@ -1250,7 +1251,7 @@ class WorkspaceSwitchMenu {
         this._syncAll();
         let success = false;
         try {
-            const {workspaces, busy, mode, profiles} = await this._listBackend(request);
+            const {workspaces, busy, mode, profiles, compactWorkspaces = false} = await this._listBackend(request);
             if (!this._button || this._listRequest !== request)
                 return;
             // Retain only deliberate edits in the same backend protocol. A
@@ -1261,6 +1262,7 @@ class WorkspaceSwitchMenu {
                 this._selectedProfile = null;
             }
             this._mode = mode;
+            this._compactWorkspaces = compactWorkspaces;
             this._profiles = profiles;
             if (!profiles.includes(this._selectedProfile))
                 this._selectedProfile = null;
@@ -1286,6 +1288,7 @@ class WorkspaceSwitchMenu {
             this._profiles = [];
             this._selectedProfile = null;
             this._mode = null;
+            this._compactWorkspaces = false;
             this._desired = new Map();
             this._touched.clear();
             this._backendBusy = false;
@@ -1306,14 +1309,14 @@ class WorkspaceSwitchMenu {
             return {steps: workspaceChanges(this._rowsData, this._desired), error: '', replacementNames: []};
         const steps = lifecycleChanges(this._rowsData, this._desired, this._touched, this._selectedProfile);
         let names;
-        if (steps.some(step => step.target === 'parked')) {
+        if (this._compactWorkspaces && steps.some(step => step.target === 'parked')) {
             try {
                 names = this._gnomeNames();
             } catch {
                 // Missing physical topology must never authorize parking.
             }
         }
-        return planLifecycleChanges(this._rowsData, steps, names);
+        return planLifecycleChanges(this._rowsData, steps, names, this._compactWorkspaces);
     }
 
     _canApply(plan = this._planChanges()) {

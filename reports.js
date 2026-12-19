@@ -55,6 +55,7 @@ const LIFECYCLE_PHASES = ['idle', 'parking', 'opening', 'prioritizing'];
 
 function normalizeLifecycleList(value) {
     if (value?.version !== 1 || typeof value.enabled !== 'boolean' || typeof value.busy !== 'boolean' ||
+        (value.compact_workspaces !== undefined && typeof value.compact_workspaces !== 'boolean') ||
         !Array.isArray(value.workspaces) || value.workspaces.length > 128 ||
         !Array.isArray(value.profiles) || value.profiles.length > 64)
         throw new Error('Workspace State returned an invalid lifecycle list.');
@@ -94,7 +95,8 @@ function normalizeLifecycleList(value) {
         return {id, name, desired, observed, phase, detail: workspaceMessage(detail),
             windows: windows ?? null, runtime: owned, checkpoint};
     });
-    return {enabled: value.enabled, busy: value.busy, profiles: [...profiles], workspaces};
+    return {enabled: value.enabled, busy: value.busy, compactWorkspaces: value.compact_workspaces === true,
+        profiles: [...profiles], workspaces};
 }
 
 function lifecycleStateLabel(state) {
@@ -132,7 +134,7 @@ function validLifecycleSlots(workspaces, names) {
             workspace.name.toLowerCase() === name.toLowerCase()));
 }
 
-function planLifecycleChanges(workspaces, changes, visibleNames) {
+function planLifecycleChanges(workspaces, changes, visibleNames, compactWorkspaces) {
     const steps = changes.map(step => ({...step}));
     const plan = {steps, error: '', replacementNames: []};
     const byId = new Map(workspaces.map(workspace => [workspace.id, workspace]));
@@ -147,7 +149,7 @@ function planLifecycleChanges(workspaces, changes, visibleNames) {
         step.reconcile = true;
     }
     const parking = new Set(steps.filter(step => step.target === 'parked').map(step => step.name));
-    if (!parking.size)
+    if (!compactWorkspaces || !parking.size)
         return plan;
     const targets = new Map(steps.map(step => [step.id, step.target]));
     if (!workspaces.some(workspace => ['active', 'background'].includes(targets.get(workspace.id) ?? workspace.desired)))
