@@ -36,9 +36,10 @@ shell execution.
 
 The workspace indicator uses GNOME's native read-only workspace inventory for
 navigation. Manage probes the lifecycle CLI through a cancellable asynchronous
-subprocess and validates its structured response. Pending UI choices are keyed
-by stable workspace IDs; only explicit Apply submits state changes or a desktop
-profile. An enabled workspace lifecycle manager owns permanent slots, session
+subprocess and validates its structured response. Each custom workspace row
+uses GNOME Shell's native slider with three discrete positions, accessible state
+labels and keyboard selection. Pending UI choices are keyed by stable workspace
+IDs. Only explicit Apply submits state changes or a desktop profile. An enabled workspace lifecycle manager owns permanent slots, session
 restoration and runtime evidence. The Shell extension renders reported desired
 and observed state, never treats it as permission to manipulate processes.
 Legacy controls remain available for explicitly disabled or older backends. A

@@ -70,14 +70,18 @@ a stopped owned unit is shown as stopped only when the backend reports an empty
 cgroup. The HUD does not infer that all CPU or memory use has ceased. A recorded
 checkpoint can still require recovery; inspect the observed state and details.
 
-Select **Custom workspaces**, choose **Active**, **Background**, or **Parked**
-and click **Apply**. Rows left
-untouched do not start operations. Choose the current desired state of an
-incomplete row to queue a retry. The queued button is labeled `retry queued`;
-click it again to cancel. Returning a changed choice to its original desired
-state cancels the edit. Parking steps run before background and activation
-steps. A row with an unknown desired state is unavailable until the backend can
-read and verify its state. Select a named desktop profile and click **Apply** to submit the profile as one operation. Its per-workspace state buttons are hidden.
+Select **Custom workspaces** and move each slider to **Active**, **Background**,
+or **Parked**, then click **Apply**. The pointer snaps to the closest of three
+positions. Dragging stages only the final stop on release. The state labels
+are clickable, and a focused slider supports arrow keys and Home/End. Rows
+left untouched do not start operations. Select the current stop of an
+incomplete row with the pointer, label or Space to queue a retry. The selected
+label shows `retry queued`. Select it again to cancel. Returning a changed
+choice to its original desired state cancels the edit. Parking steps run before
+background and activation steps. A row with an unknown desired state is
+unavailable until the backend can read and verify its state. Select a named
+desktop profile and click **Apply** to submit it as one operation. Its
+per-workspace sliders and labels are hidden.
 Choose **Custom workspaces** at the end of the profile list to discard the profile selection and edit rows again.
 A busy backend disables all choices; the existing bounded status refresh waits
 for it to become idle. A failed or partial operation keeps its summary and

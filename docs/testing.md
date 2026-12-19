@@ -62,8 +62,10 @@ see the [capture guide](screenshots.md).
 
 `tests/workspace-switches.mjs` executes the actual extension source against a
 mock GNOME Shell and asynchronous subprocess transport. It covers lifecycle and
-legacy discovery, fail-closed malformed enabled replies, explicit three-state
-choices and partial retries, profile selection and submission, verified owned
+legacy discovery, fail-closed malformed enabled replies, discrete slider
+snapping, final drag selection, keyboard and accessible value changes, all six
+directed lifecycle choices and partial retries, profile selection and
+submission, verified owned
 unit presentation, busy gating, post-command observed-state verification,
 preservation of GNOME slot order, and stale
 read/queue cleanup when the dialog or extension is destroyed. Existing legacy

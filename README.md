@@ -25,16 +25,18 @@ to switch workspaces. This part uses
 only GNOME and works without Workspace State.
 
 Choose **Manage…** to open the **Workspaces** dialog. When Workspace State
-reports that the workspace lifecycle is enabled, choose **Custom workspaces**
-to set **Active**, **Background**, or **Parked** for each workspace. The dialog shows the
-backend's desired and observed state, transition progress, checkpoint
-record status, window count, and observed owned units. Select **Apply** to
-submit your choices. Incomplete transitions can be retried by selecting their
-current desired state. A queued retry is labeled and clicking it again cancels
-it. Returning from a changed choice to the original desired state cancels the
-change. Parking steps precede background and active steps. To apply a configured
-desktop profile, select its ID and then **Apply**. Per-workspace state buttons
-are hidden while a named profile is selected.
+reports that the workspace lifecycle is enabled, choose **Custom workspaces**.
+Each workspace has a three-position slider for **Active**, **Background**, or
+**Parked**. Drag the handle, click a state label, or use arrow keys and Home/End
+while the slider is focused. The dialog shows the backend's desired and
+observed state, transition progress, checkpoint record status, window count,
+and observed owned units. Select **Apply** to submit your choices. Incomplete
+transitions can be retried by clicking their current stop or label, or pressing
+Space with the current slider stop focused. A queued retry is labeled and
+selecting it again cancels it. Returning from a changed choice to the original
+desired state cancels the change. Parking steps precede background and active
+steps. To apply a configured desktop profile, select its ID and then **Apply**.
+Per-workspace sliders and their labels are hidden while a named profile is selected.
 The backend owns all checkpoint, restore, resource and physical slot decisions.
 
 On a compatible legacy backend, or when lifecycle is explicitly disabled,
