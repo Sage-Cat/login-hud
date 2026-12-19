@@ -1493,8 +1493,8 @@ class WorkspaceSwitchMenu {
         if (!profiles.visible)
             return;
         profiles.add_child(new St.Label({text: 'Desktop profile', style_class: 'workspace-manage-name'}));
-        for (const id of [null, ...this._profiles]) {
-            const label = id ?? 'Individual workspaces';
+        for (const id of [...this._profiles, null]) {
+            const label = id ?? 'Custom workspaces';
             const button = new St.Button({label, can_focus: true, reactive: true,
                 accessible_name: id ? `Select desktop profile ${id}` : label});
             button.connect('clicked', () => {
@@ -1531,7 +1531,7 @@ class WorkspaceSwitchMenu {
             detail.clutter_text.line_wrap = true;
             row.add_child(detail);
         }
-        const choices = new St.BoxLayout({style_class: 'workspace-manage-choices'});
+        const choices = new St.BoxLayout({style_class: 'workspace-manage-choices', visible: !this._selectedProfile});
         const buttons = [];
         for (const target of LIFECYCLE_STATES) {
             const label = lifecycleStateLabel(target);
@@ -1556,7 +1556,7 @@ class WorkspaceSwitchMenu {
         }
         row.add_child(choices);
         manage.rows.add_child(row);
-        manage.controls.push({workspace, buttons});
+        manage.controls.push({workspace, choices, buttons});
     }
 
     _canEditLifecycle(workspace = null) {
@@ -1594,7 +1594,8 @@ class WorkspaceSwitchMenu {
         if (!manage || !this._button)
             return;
         if (this._mode === 'lifecycle') {
-            for (const {workspace, buttons} of manage.controls) {
+            for (const {workspace, choices, buttons} of manage.controls) {
+                choices.visible = !this._selectedProfile;
                 for (const {button, target} of buttons) {
                     const label = lifecycleStateLabel(target);
                     const retry = this._touched.has(workspace.id) && target === workspace.desired &&
@@ -1607,7 +1608,7 @@ class WorkspaceSwitchMenu {
             }
             for (const {button, id} of manage.profileControls) {
                 this._styleChoice(button, this._selectedProfile === id,
-                    id ? `Select desktop profile ${id}` : 'Individual workspaces');
+                    id ? `Select desktop profile ${id}` : 'Custom workspaces');
                 this._setEnabled(button, this._canEditLifecycle());
             }
         } else {
