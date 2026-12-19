@@ -28,9 +28,8 @@ Choose **Manage…** to open the **Workspaces** dialog. When Workspace State
 reports that the workspace lifecycle is enabled, choose **Custom workspaces**.
 Each workspace has a three-position slider for **Active**, **Background**, or
 **Parked**. Drag the handle, click a state label, or use arrow keys and Home/End
-while the slider is focused. The dialog shows the backend's desired and
-observed state, transition progress, checkpoint record status, window count,
-and observed owned units. Select **Apply** to submit your choices. Incomplete
+while the slider is focused. Workspace rows show their names and these
+controls. A named profile shows only the workspace names. Select **Apply** to submit your choices. Incomplete
 transitions can be retried by clicking their current stop or label, or pressing
 Space with the current slider stop focused. A queued retry is labeled and
 selecting it again cancels it. Returning from a changed choice to the original

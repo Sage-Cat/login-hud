@@ -63,12 +63,10 @@ coordinator, not by this extension.
 ## Workspace management
 
 Open the named workspace menu and select **Manage…**. When lifecycle mode is
-enabled, each stable workspace ID has a row with the desired and observed state,
-any pending transition, live window count, checkpoint record status, and
-owned-unit population evidence. A parked space may still have shared services;
-a stopped owned unit is shown as stopped only when the backend reports an empty
-cgroup. The HUD does not infer that all CPU or memory use has ceased. A recorded
-checkpoint can still require recovery; inspect the observed state and details.
+enabled, each stable workspace ID has a compact row with its name. The slider
+and state choices appear in Custom workspaces. Inspect the backend's desired
+and observed states, runtime and checkpoint evidence with `wsctl lifecycle list`
+when diagnosing an incomplete transition.
 
 Select **Custom workspaces** and move each slider to **Active**, **Background**,
 or **Parked**, then click **Apply**. The pointer snaps to the closest of three
