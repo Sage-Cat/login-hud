@@ -77,16 +77,24 @@ are clickable, and a focused slider supports arrow keys and Home/End. Rows
 left untouched do not start operations. Select the current stop of an
 incomplete row with the pointer, label or Space to queue a retry. The selected
 label shows `retry queued`. Select it again to cancel. Returning a changed
-choice to its original desired state cancels the edit. Parking steps run before
-background and activation steps. A row with an unknown desired state is
-unavailable until the backend can read and verify its state. Select a named
+choice to its original desired state cancels the edit. An idle partial Active
+or Background workspace can be explicitly reconciled with a same-state retry.
+Retry its original state before changing between Active and Background.
+Parking normally runs before background and activation steps. If all currently
+visible GNOME slots would be parked, Apply first verifies a selected replacement
+workspace and its native slot. If no replacement is selected or all logical
+workspaces would be parked, Apply is disabled. If no replacement is verified,
+departing workspaces remain open. A row with an unknown desired state hides the slider
+until the backend can read and verify its state. Select a named
 desktop profile and click **Apply** to submit it as one operation. Its
 per-workspace sliders and labels are hidden.
 Choose **Custom workspaces** at the end of the profile list to discard the profile selection and edit rows again.
 A busy backend disables all choices; the existing bounded status refresh waits
-for it to become idle. A failed or partial operation keeps its summary and
-refreshes authoritative state. A successful lifecycle operation closes the
-dialog only when its operation receipt and a refreshed idle list verify the
+for it to become idle. Closing the dialog, selecting a named profile or becoming
+busy cancels an unfinished drag. A failed or partial operation keeps its summary
+and refreshes authoritative state. A partial profile summary includes up to
+three failed workspace names and bounded backend details in Manage. A successful
+lifecycle operation closes the dialog only when its receipt and a refreshed idle list verify the
 exact requested states. Reopening Manage during an operation preserves result
 verification and keeps the reopened dialog visible. A busy result is checked
 again through the existing bounded status refresh. A missing or inconsistent

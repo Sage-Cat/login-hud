@@ -185,17 +185,24 @@ are `running`, `stopped` or `unknown`. A verified stopped unit has
 `measured.populated: false`; contradictory or absent population evidence is
 presented as unknown. The reported counts apply to owned units only.
 
-A user-approved individual change invokes `wsctl lifecycle set ID STATE`; a
-profile invokes `wsctl lifecycle profile ID`. Exit 0 denotes successful backend
-completion; exit 3 denotes a partial operation. A successful `set` receipt is a
-JSON object containing `id`, `desired`, `observed` and `phase`; both states must
-match the requested target and the phase must be `idle`. A successful `profile`
+A user-approved individual change invokes `wsctl lifecycle set ID STATE`; an
+explicit same-state retry of an idle partial Active or Background row invokes
+`wsctl lifecycle reconcile ID`. A profile invokes `wsctl lifecycle profile ID`.
+Exit 0 denotes successful backend completion; exit 3 denotes a partial operation.
+A successful `set` receipt is a JSON object containing `id`, `desired`,
+`observed` and `phase`. Both states must match the requested target and the
+phase must be `idle`. A `reconcile` receipt contains `id`, `desired` and
+`observed`. Its idle phase is checked in the fresh list. A successful `profile`
 receipt maps every workspace ID to an object with `state: "verified"` and the
 profile's `desired` target. For example:
 
 ```json
 {"research": {"state": "verified", "desired": "parked"}}
 ```
+
+A partial profile can include `state: "failed"` and a `detail` string for each
+failed target. Manage displays bounded failure details only for the exact
+initial workspace IDs. These receipt details are not written to logs.
 
 The dialog independently checks the receipt against the refreshed idle list.
 The profile receipt and refreshed list must contain exactly the initial list's

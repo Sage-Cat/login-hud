@@ -64,8 +64,10 @@ see the [capture guide](screenshots.md).
 mock GNOME Shell and asynchronous subprocess transport. It covers lifecycle and
 legacy discovery, fail-closed malformed enabled replies, discrete slider
 snapping, final drag selection, keyboard and accessible value changes, all six
-directed lifecycle choices and partial retries, profile selection and
-submission, verified owned
+directed lifecycle choices and explicit partial reconciliation, cancelled
+drags, unknown-state presentation, park-first ordering and the verified
+replacement exception, rejection of all-parked batches, profile selection,
+submission and bounded partial failure details, verified owned
 unit presentation, busy gating, post-command observed-state verification,
 preservation of GNOME slot order, and stale
 read/queue cleanup when the dialog or extension is destroyed. Existing legacy

@@ -34,8 +34,12 @@ and observed owned units. Select **Apply** to submit your choices. Incomplete
 transitions can be retried by clicking their current stop or label, or pressing
 Space with the current slider stop focused. A queued retry is labeled and
 selecting it again cancels it. Returning from a changed choice to the original
-desired state cancels the change. Parking steps precede background and active
-steps. To apply a configured desktop profile, select its ID and then **Apply**.
+desired state cancels the change. Retrying an idle, partial Active or Background
+workspace explicitly reconciles its current state. Parking normally precedes
+background and activation steps. When the last visible workspace is being
+parked, Apply first verifies a replacement's activation or background state.
+Keep at least one workspace Active or Background. To apply a configured
+desktop profile, select its ID and then **Apply**.
 Per-workspace sliders and their labels are hidden while a named profile is selected.
 The backend owns all checkpoint, restore, resource and physical slot decisions.
 
