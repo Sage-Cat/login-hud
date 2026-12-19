@@ -56,3 +56,17 @@ because the HUD takes no part in them.
 Raw runtime reports can contain private application data. Keep them outside
 the source tree and redact them before sharing. Screenshots use synthetic data;
 see the [capture guide](screenshots.md).
+
+
+### Workspace lifecycle controls
+
+`tests/workspace-switches.mjs` executes the actual extension source against a
+mock GNOME Shell and asynchronous subprocess transport. It covers lifecycle and
+legacy discovery, fail-closed malformed enabled replies, explicit three-state
+choices and partial retries, profile selection and submission, verified owned
+unit presentation, busy gating, post-command observed-state verification,
+preservation of GNOME slot order, and stale
+read/queue cleanup when the dialog or extension is destroyed. Existing legacy
+workspace-switch regressions continue to run. `make release-artifacts` also
+checks syntax, ESLint, package contents and the release checksum. These checks
+do not activate Shell code or measure a live workspace's resource usage.

@@ -24,18 +24,29 @@ application icons. Select a row, press **1** to **9**, or scroll over the button
 to switch workspaces. This part uses
 only GNOME and works without Workspace State.
 
-Choose **Manage…** to open the **Workspaces** dialog. Each row has a switch for
-a named workspace; the primary workspace (the one marked primary, or the first
-one while it is on) cannot be turned off. Changing a switch only sets the wanted state. Select **Apply** to turn the
-workspaces off first and then on, one at a time, with a progress bar. A step
-that fails does not stop the rest. When every step succeeds the dialog closes
-itself; otherwise it stays open and the summary lists the problems. **Close**
-hides the dialog without stopping the work; the top-bar icon shows progress.
+Choose **Manage…** to open the **Workspaces** dialog. When Workspace State
+reports that the workspace lifecycle is enabled, choose **Active**,
+**Background**, or **Parked** for an individual workspace. The dialog shows the
+backend's desired and observed state, transition progress, checkpoint
+record status, window count, and observed owned units. Select **Apply** to
+submit your choices. Choose the same desired state explicitly to retry a partial
+or unverified transition. To apply a configured desktop profile, select its ID
+and then **Apply**; individual choices are disabled while a profile is selected.
+The backend owns all checkpoint, restore, and resource decisions. GNOME slots
+remain present even after parking.
 
-A **partial** row has an unfinished change and always needs **Apply**; its
-details appear below the name. Workspace controls require a compatible
-Workspace State installation. A standalone Login HUD can display restoration
-reports.
+On a compatible legacy backend, or when lifecycle is explicitly disabled,
+Manage shows the original workspace on/off switches. The primary workspace is
+locked while on. Apply submits each off before each on; a partial legacy row
+needs a retry. Legacy Off can remove a workspace slot. An invalid lifecycle
+report disables Apply and displays the problem.
+
+Close during progress lets the accepted work run in the backend; the top-bar
+icon shows progress or problems. The dialog refreshes after completion and
+closes a successful lifecycle operation only after the backend confirms the
+requested states. It reports incomplete operations. An unavailable backend does not prevent normal
+GNOME workspace navigation. See [controls](docs/operations.md#workspace-management)
+and [CLI protocol](docs/protocol.md#workspace-management-cli).
 
 ## Build
 

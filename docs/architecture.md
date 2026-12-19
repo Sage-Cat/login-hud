@@ -32,6 +32,19 @@ cannot turn a missing report into a healthy result. Cleanup reports are passive;
 incident acknowledgment is a fixed validated command rather than content-supplied
 shell execution.
 
+## Workspace lifecycle presentation
+
+The workspace indicator uses GNOME's native read-only workspace inventory for
+navigation. Manage probes the lifecycle CLI through a cancellable asynchronous
+subprocess and validates its structured response. Pending UI choices are keyed
+by stable workspace IDs; only explicit Apply submits state changes or a desktop
+profile. An enabled workspace lifecycle manager owns permanent slots, session
+restoration and runtime evidence. The Shell extension renders reported desired
+and observed state, never treats it as permission to manipulate processes.
+Legacy controls remain available for explicitly disabled or older backends. A
+failed lifecycle request cannot trigger a legacy operation. The CLI contract is
+in [Workspace management CLI](protocol.md#workspace-management-cli).
+
 ## Shutdown
 
 The HUD takes no part in power off or restart. It does not touch GNOME's

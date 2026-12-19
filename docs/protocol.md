@@ -144,3 +144,55 @@ The same action is exposed as the boolean-returning D-Bus method
 session bus name `org.gnome.Shell`. A true result means the current startup
 report was reopened; false means no eligible report or the dismissal could not
 be removed. The extension removes its top-bar actor on disable.
+
+
+## Workspace management CLI
+
+Manage discovers the current backend asynchronously using `wsctl lifecycle list
+--json`. The supported lifecycle response is version 1:
+
+```json
+{
+  "version": 1,
+  "enabled": true,
+  "busy": false,
+  "profiles": ["professional", "gaming"],
+  "workspaces": [
+    {
+      "id": "research",
+      "name": "Research",
+      "desired": "parked",
+      "observed": "partial",
+      "phase": "parking",
+      "detail": "An owned unit is still populated",
+      "windows": 1,
+      "runtime": [{"id": "worker", "state": "running", "measured": {"populated": true}}],
+      "checkpoint": true
+    }
+  ]
+}
+```
+
+Workspace, runtime and profile IDs are lowercase identifiers matching
+`[a-z][a-z0-9_-]{0,47}`. Workspace names and IDs must be unique. Desired states
+are `active`, `background` or `parked`; an unreadable record may report
+`unknown` instead. Observed state also permits `partial` or `unknown`. Phase is
+`idle`, `parking`, `opening` or `prioritizing`. The `windows` field is a
+nonnegative integer when known; `checkpoint` is a boolean indicating that a checkpoint is recorded. Recovery
+errors or missing verification are reported separately through observed state
+and detail. Runtime unit states
+are `running`, `stopped` or `unknown`. A verified stopped unit has
+`measured.populated: false`; contradictory or absent population evidence is
+presented as unknown. The reported counts apply to owned units only.
+
+A user-approved individual change invokes `wsctl lifecycle set ID STATE`; a
+profile invokes `wsctl lifecycle profile ID`. Exit 0 denotes successful backend
+completion; exit 3 denotes a partial operation. The dialog refreshes its list
+and verifies the requested states before closing a successful lifecycle
+operation. A profile requires every reported workspace to have a settled desired
+and observed state. A busy report disables
+all submissions. A missing subcommand on an older wsctl or an explicit
+`enabled: false` response permits the legacy `wsctl workspace list --json` and
+`workspace on|off -- NAME` family. Malformed or failed enabled lifecycle queries
+block Apply. The extension never falls back from a failed lifecycle mutation to
+a legacy command.

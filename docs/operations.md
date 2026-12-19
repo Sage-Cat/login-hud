@@ -60,6 +60,40 @@ intercepted, delayed, or cancelled by the extension. A status document whose
 `mode` is not `startup` is ignored. Any shutdown preparation is owned by the
 coordinator, not by this extension.
 
+## Workspace management
+
+Open the named workspace menu and select **Manage…**. When lifecycle mode is
+enabled, each stable workspace ID has a row with the desired and observed state,
+any pending transition, live window count, checkpoint record status, and
+owned-unit population evidence. A parked space may still have shared services;
+a stopped owned unit is shown as stopped only when the backend reports an empty
+cgroup. The HUD does not infer that all CPU or memory use has ceased. A recorded
+checkpoint can still require recovery; inspect the observed state and details.
+
+Select **Active**, **Background**, or **Parked** and click **Apply**. Rows left
+untouched do not start operations. Choose the current desired state explicitly
+to retry an incomplete transition. A row with an unknown desired state is
+unavailable until the backend can read and verify its state. Select a named
+desktop profile and click **Apply** to submit the profile as one operation. Choose
+**Individual workspaces** to discard the profile selection and edit rows again.
+A busy backend disables all choices; the existing bounded status refresh waits
+for it to become idle. A failed or partial operation keeps its summary and
+refreshes authoritative state. A successful lifecycle operation closes the
+dialog only after the refreshed list verifies the requested states. Cancel
+discards unsubmitted selections; Close during an accepted operation leaves it
+running. Destroying the dialog or disabling the extension cancels pending list
+reads and starts no further queued steps. An accepted backend operation is left
+running.
+
+The manager only calls the documented fixed `wsctl` argv asynchronously.
+Workspace State decides safety, ownership, and the effect of activation or
+parking. The UI does not change the GNOME slot count, send process signals, or
+execute commands read from a report. The ordinary workspace menu continues to
+navigate the native GNOME slots. Its legacy switch controls are used only with an
+older backend that lacks the lifecycle subcommand or an explicitly disabled
+lifecycle. An enabled backend error needs attention; it never triggers a legacy
+operation.
+
 ## Verify installed and running versions
 
 ```sh
