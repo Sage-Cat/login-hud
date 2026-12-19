@@ -393,8 +393,7 @@
     margin-bottom: 8px;
 }
 
-.workspace-manage-message,
-.workspace-manage-detail {
+.workspace-manage-message {
     max-width: 24em;
     font-size: 9pt;
 }
@@ -406,12 +405,6 @@
 .workspace-manage-row {
     spacing: 12px;
     padding: 6px 4px;
-}
-
-.workspace-manage-partial {
-    margin-left: 8px;
-    font-size: 9pt;
-    color: rgba(128, 128, 128, 0.95);
 }
 
 .workspace-manage-progress-label {

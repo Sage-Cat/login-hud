@@ -24,7 +24,7 @@ import {
     normaliseStatus, normalizeAlerts, normalizeGcProfiles,
     startupRestorationTerminal, sameOperationContext,
     normalizeWorkspaceList, workspaceMessage, primaryWorkspace, defaultDesired, workspaceChanges,
-    LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleRuntimeSummary, lifecycleChanges,
+    LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleChanges,
     validLifecycleSlots, planLifecycleChanges, verifyLifecycleSet, lifecycleProfileTargets, lifecycleProfileFailures,
 } from './reports.js';
 
@@ -1573,17 +1573,8 @@ class WorkspaceSwitchMenu {
         const primary = primaryWorkspace(this._rowsData);
         for (const workspace of this._rowsData) {
             const row = new St.BoxLayout({style_class: 'workspace-manage-row'});
-            const text = new St.BoxLayout({vertical: true, x_expand: true, y_align: Clutter.ActorAlign.CENTER});
-            const heading = new St.BoxLayout();
-            heading.add_child(new St.Label({text: workspace.name, style_class: 'workspace-manage-name'}));
-            if (workspace.state === 'partial')
-                heading.add_child(new St.Label({text: 'partial', style_class: 'workspace-manage-partial'}));
-            text.add_child(heading);
-            if (workspace.detail) {
-                const detail = new St.Label({text: workspace.detail, style_class: 'workspace-manage-detail'});
-                detail.clutter_text.line_wrap = true;
-                text.add_child(detail);
-            }
+            const name = new St.Label({text: workspace.name, style_class: 'workspace-manage-name',
+                x_expand: true, y_align: Clutter.ActorAlign.CENTER});
             const toggle = new PopupMenu.Switch(this._wanted(workspace, primary));
             const button = new St.Button({
                 child: toggle, can_focus: true, reactive: true, accessible_name: workspace.name,
@@ -1602,7 +1593,7 @@ class WorkspaceSwitchMenu {
                 toggle.state = this._wanted(workspace, primary);
                 this._syncAll();
             });
-            row.add_child(text);
+            row.add_child(name);
             row.add_child(button);
             manage.rows.add_child(row);
             manage.controls.push({workspace, button, toggle, primary: workspace === primary});
@@ -1638,24 +1629,7 @@ class WorkspaceSwitchMenu {
     _renderLifecycleRow(workspace) {
         const manage = this._manage;
         const row = new St.BoxLayout({vertical: true, style_class: 'workspace-manage-row'});
-        const heading = new St.BoxLayout();
-        heading.add_child(new St.Label({text: workspace.name, style_class: 'workspace-manage-name', x_expand: true}));
-        if (workspace.observed !== workspace.desired || workspace.phase !== 'idle' || workspace.observed === 'unknown')
-            heading.add_child(new St.Label({text: workspace.observed, style_class: 'workspace-manage-partial'}));
-        row.add_child(heading);
-        const phase = workspace.phase === 'idle' ? '' : ` · ${lifecycleStateLabel(workspace.phase)}`;
-        row.add_child(new St.Label({text: `Desired: ${lifecycleStateLabel(workspace.desired)} · Observed: ${lifecycleStateLabel(workspace.observed)}${phase}`,
-            style_class: 'workspace-manage-detail'}));
-        const summary = new St.Label({text: lifecycleRuntimeSummary(workspace), style_class: 'workspace-manage-detail'});
-        summary.clutter_text.line_wrap = true;
-        row.add_child(summary);
-        const units = workspace.runtime.filter(unit => unit.detail).map(unit => `${unit.id}: ${unit.detail}`);
-        const message = workspaceMessage([workspace.detail, ...units].filter(Boolean).join(' · '));
-        if (message) {
-            const detail = new St.Label({text: message, style_class: 'workspace-manage-detail'});
-            detail.clutter_text.line_wrap = true;
-            row.add_child(detail);
-        }
+        row.add_child(new St.Label({text: workspace.name, style_class: 'workspace-manage-name', x_expand: true}));
         const choices = new St.BoxLayout({vertical: true, style_class: 'workspace-manage-choices',
             visible: !this._selectedProfile && LIFECYCLE_STATES.includes(workspace.desired)});
         const slider = createWorkspaceSlider(0);

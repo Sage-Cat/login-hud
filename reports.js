@@ -103,18 +103,6 @@ function lifecycleStateLabel(state) {
     return state[0].toUpperCase() + state.slice(1);
 }
 
-function lifecycleRuntimeSummary(workspace) {
-    const counts = {running: 0, stopped: 0, unknown: 0};
-    for (const unit of workspace.runtime)
-        counts[unit.state]++;
-    const windows = workspace.windows === null ? 'Windows: unknown' : `Windows: ${workspace.windows}`;
-    const recipe = workspace.checkpoint ? 'Checkpoint: recorded' : 'Checkpoint: unavailable';
-    const units = workspace.runtime.length ?
-        `Owned units: ${counts.running} running, ${counts.stopped} stopped, ${counts.unknown} unknown` :
-        'No owned units reported';
-    return `${windows} · ${recipe} · ${units}`;
-}
-
 function lifecycleChanges(workspaces, desired, touched, profile) {
     if (profile)
         return [{profile, name: profile}];
@@ -649,6 +637,6 @@ export {
     overallFraction, normalizeAlerts, safeGcName, gcTimestamp,
     normalizeGcProfiles, gcProfilePresentation, gcEventTime, hudBounds,
     normalizeWorkspaceList, workspaceMessage, primaryWorkspace, defaultDesired, workspaceChanges,
-    LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleRuntimeSummary, lifecycleChanges,
+    LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleChanges,
     validLifecycleSlots, planLifecycleChanges, verifyLifecycleSet, lifecycleProfileTargets, lifecycleProfileFailures,
 };
