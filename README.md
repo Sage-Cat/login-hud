@@ -25,17 +25,17 @@ to switch workspaces. This part uses
 only GNOME and works without Workspace State.
 
 Choose **Manage…** to open the **Workspaces** dialog. When Workspace State
-reports that the workspace lifecycle is enabled, choose **Active**,
-**Background**, or **Parked** for an individual workspace. The dialog shows the
+reports that the workspace lifecycle is enabled, choose **Custom workspaces**
+to set **Active**, **Background**, or **Parked** for each workspace. The dialog shows the
 backend's desired and observed state, transition progress, checkpoint
 record status, window count, and observed owned units. Select **Apply** to
 submit your choices. Incomplete transitions can be retried by selecting their
 current desired state. A queued retry is labeled and clicking it again cancels
 it. Returning from a changed choice to the original desired state cancels the
 change. Parking steps precede background and active steps. To apply a configured
-desktop profile, select its ID and then **Apply**; individual choices are disabled while a profile is selected.
-The backend owns all checkpoint, restore, and resource decisions. GNOME slots
-remain present even after parking.
+desktop profile, select its ID and then **Apply**. Per-workspace state buttons
+are hidden while a named profile is selected.
+The backend owns all checkpoint, restore, resource and physical slot decisions.
 
 On a compatible legacy backend, or when lifecycle is explicitly disabled,
 Manage shows the original workspace on/off switches. The primary workspace is
