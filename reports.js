@@ -124,6 +124,45 @@ function lifecycleChanges(workspaces, desired, touched, profile) {
         LIFECYCLE_STATES.indexOf(b.target) - LIFECYCLE_STATES.indexOf(a.target));
 }
 
+function validLifecycleSlots(workspaces, names) {
+    return Array.isArray(names) && names.length > 0 &&
+        names.every(name => typeof name === 'string' && name.trim() && !/[\p{Cc}\p{Bidi_Control}]/u.test(name)) &&
+        new Set(names.map(name => name.toLowerCase())).size === names.length &&
+        !names.some(name => workspaces.some(workspace => workspace.name !== name &&
+            workspace.name.toLowerCase() === name.toLowerCase()));
+}
+
+function planLifecycleChanges(workspaces, changes, visibleNames) {
+    const steps = changes.map(step => ({...step}));
+    const plan = {steps, error: '', replacementNames: []};
+    const byId = new Map(workspaces.map(workspace => [workspace.id, workspace]));
+    for (const step of steps) {
+        const workspace = byId.get(step.id);
+        // Same-session partial unparked state needs an explicit reconciliation.
+        if (!workspace || step.target === 'parked' || workspace.desired === 'parked' || workspace.phase !== 'idle' ||
+            workspace.observed !== 'partial')
+            continue;
+        if (step.target !== workspace.desired)
+            return {...plan, error: `Retry ${workspaceMessage(workspace.name)} in its current ${lifecycleStateLabel(workspace.desired)} state before changing it.`};
+        step.reconcile = true;
+    }
+    const parking = new Set(steps.filter(step => step.target === 'parked').map(step => step.name));
+    if (!parking.size)
+        return plan;
+    const targets = new Map(steps.map(step => [step.id, step.target]));
+    if (!workspaces.some(workspace => ['active', 'background'].includes(targets.get(workspace.id) ?? workspace.desired)))
+        return {...plan, error: 'Keep at least one workspace Active or Background before applying parking choices.'};
+    if (!validLifecycleSlots(workspaces, visibleNames))
+        return {...plan, error: 'Could not verify current GNOME workspaces. Reopen Manage and try again.'};
+    if (visibleNames.some(name => !parking.has(name)))
+        return plan;
+    const incoming = steps.filter(step => step.target !== 'parked' && !visibleNames.includes(step.name));
+    if (!incoming.length)
+        return {...plan, error: 'Choose an Active or Background replacement before parking the last visible workspace.'};
+    return {...plan, steps: [...incoming, ...steps.filter(step => !incoming.includes(step))],
+        replacementNames: incoming.map(step => step.name)};
+}
+
 function parseLifecycleReceipt(stdout, kind) {
     try {
         return JSON.parse(stdout);
@@ -137,7 +176,8 @@ function parseLifecycleReceipt(stdout, kind) {
 function verifyLifecycleSet(stdout, step) {
     const receipt = parseLifecycleReceipt(stdout, 'transition');
     if (receipt?.id !== step.id || receipt.desired !== step.target ||
-        receipt.observed !== step.target || receipt.phase !== 'idle')
+        receipt.observed !== step.target || (receipt.phase !== 'idle' &&
+            !(step.reconcile && receipt.phase === undefined)))
         throw new Error('Workspace State returned an unverified transition receipt.');
 }
 
@@ -152,6 +192,30 @@ function lifecycleProfileTargets(stdout, ids) {
             throw new Error('Workspace State returned an unverified profile receipt.');
         return {id, target: receipt.desired};
     });
+}
+
+function lifecycleProfileFailures(stdout, workspaces) {
+    if (stdout.length > 2 * 1024 * 1024)
+        return '';
+    let receipts;
+    try {
+        receipts = parseLifecycleReceipt(stdout, 'profile');
+    } catch {
+        return '';
+    }
+    if (!receipts || Array.isArray(receipts) || typeof receipts !== 'object' ||
+        Object.keys(receipts).length !== workspaces.length ||
+        !workspaces.every(({id}) => Object.hasOwn(receipts, id) &&
+            ['verified', 'failed'].includes(receipts[id]?.state) && LIFECYCLE_STATES.includes(receipts[id]?.desired)))
+        return '';
+    const failures = workspaces.filter(({id}) => receipts[id].state === 'failed');
+    const details = failures.slice(0, 3).map(({id, name}) => {
+        const detail = workspaceMessage(receipts[id].detail);
+        return `${workspaceMessage(name)}: ${detail || 'transition failed'}`;
+    });
+    if (failures.length > details.length)
+        details.push(`${failures.length - details.length} additional failed workspaces; review the updated list.`);
+    return details.join(' · ');
 }
 
 // The flagged row is primary; without a flag the first row is, but only while it is on.
@@ -584,5 +648,5 @@ export {
     normalizeGcProfiles, gcProfilePresentation, gcEventTime, hudBounds,
     normalizeWorkspaceList, workspaceMessage, primaryWorkspace, defaultDesired, workspaceChanges,
     LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleRuntimeSummary, lifecycleChanges,
-    verifyLifecycleSet, lifecycleProfileTargets,
+    validLifecycleSlots, planLifecycleChanges, verifyLifecycleSet, lifecycleProfileTargets, lifecycleProfileFailures,
 };
