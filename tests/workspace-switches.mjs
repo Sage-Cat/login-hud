@@ -287,9 +287,13 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
             requests.at(-1).reply(0, JSON.stringify({workspaces, busy}));
             return settled();
         },
-        async lifecycleReport(workspaces, {busy = false, enabled = true, profiles = ['professional', 'gaming']} = {}) {
+        async lifecycleReport(workspaces, {busy = false, enabled = true, profiles = ['professional', 'gaming'],
+            compactWorkspaces = true} = {}) {
             await settled();
-            requests.at(-1).reply(0, JSON.stringify({version: 1, workspaces, profiles, busy, enabled}));
+            const report = {version: 1, workspaces, profiles, busy, enabled};
+            if (compactWorkspaces !== null)
+                report.compact_workspaces = compactWorkspaces;
+            requests.at(-1).reply(0, JSON.stringify(report));
             return settled();
         },
         async openManage(workspaces, busy = false) {
@@ -1150,6 +1154,9 @@ test('disabled lifecycle falls back to legacy; enabled malformed or failed list 
             {...baseline, workspaces: [LIFECYCLE_SAMPLE[0], lifecycleRow('delta', 'ALPHA')]},
             {...baseline, profiles: ['gaming', 'gaming']},
             {...baseline, profiles: ['--unsafe']},
+            {...baseline, compact_workspaces: null},
+            {...baseline, compact_workspaces: 'false'},
+            {...baseline, compact_workspaces: 1},
         ].map(report => ({code: 0, output: JSON.stringify(report)})),
         {code: 2, output: '', stderr: 'cannot read lifecycle configuration: corrupt TOML'},
     ]) {
@@ -1288,7 +1295,7 @@ test('Custom Apply activates an absent replacement before parking the last live 
     }
 });
 
-test('Custom Apply never parks the last logical workspace or all live slots without a replacement', async () => {
+test('compact Custom Apply never parks the last logical workspace or all live slots without a replacement', async () => {
     for (const {names, bravo, message} of [
         {names: ['Alpha'], bravo: 'parked', message: /Keep at least one workspace/},
         {names: ['Alpha', 'Bravo'], bravo: 'parked', message: /Keep at least one workspace/},
@@ -1306,6 +1313,43 @@ test('Custom Apply never parks the last logical workspace or all live slots with
         v.apply.action();
         assert.equal(f.requests.length, 1);
     }
+});
+
+test('permanent slot mode and older reports allow parking every logical workspace', async () => {
+    for (const compactWorkspaces of [false, null]) {
+        const f = fixture({legacy: false, names: ['Alpha', 'Bravo']});
+        const rows = [lifecycleRow('alpha', 'Alpha'), lifecycleRow('bravo', 'Bravo', 'background')];
+        const v = await openLifecycle(f, rows, {compactWorkspaces});
+        choose(v, 0, 'parked');
+        choose(v, 1, 'parked');
+        assert.equal(v.apply.reactive, true);
+        v.apply.action();
+        assert.deepEqual(f.requests.at(-1).argv.slice(-4), ['lifecycle', 'set', 'alpha', 'parked']);
+        f.requests.at(-1).reply(0, receipt('alpha', 'parked'), '');
+        await settled();
+        assert.deepEqual(f.requests.at(-1).argv.slice(-4), ['lifecycle', 'set', 'bravo', 'parked']);
+        f.requests.at(-1).reply(0, receipt('bravo', 'parked'), '');
+        await settled();
+        await f.lifecycleReport(rows.map(row => lifecycleRow(row.id, row.name, 'parked')), {compactWorkspaces});
+        assert.equal(f.dialog.isOpen, false);
+        assert.deepEqual(f.gnome.names, ['Alpha', 'Bravo']);
+    }
+});
+
+test('refreshed report changes compact slot planning without discarding explicit choices', async () => {
+    const f = fixture({legacy: false, names: ['Alpha']});
+    const rows = [lifecycleRow('alpha', 'Alpha')];
+    let v = await openLifecycle(f, rows);
+    choose(v, 0, 'parked');
+    assert.equal(v.apply.reactive, false);
+    const pending = f.switches._loadList();
+    await f.lifecycleReport(rows, {compactWorkspaces: null});
+    await pending;
+    v = f.manageView;
+    assert.equal(v.apply.reactive, true);
+    assert.equal(f.switches._desired.get('alpha'), 'parked');
+    v.apply.action();
+    assert.deepEqual(f.requests.at(-1).argv.slice(-4), ['lifecycle', 'set', 'alpha', 'parked']);
 });
 
 test('a retained physical slot preserves park-first ordering', async () => {
@@ -1500,6 +1544,28 @@ test('partial profile receipt retains bounded per-workspace failure messages', a
     assert.match(f.manageView.message.text, /Bravo:.*Charlie:.*2 additional failed workspaces/);
     assert.ok(f.manageView.message.text.length < 900);
     assert.ok(!f.manageView.message.text.includes('x'.repeat(300)));
+    assert.equal(f.manageView.apply.reactive, false);
+});
+
+test('mixed profile receipt reports only failed targets and refreshes their observed states', async () => {
+    const f = fixture({legacy: false});
+    const v = await openLifecycle(f);
+    v.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
+    v.apply.action();
+    const results = {
+        alpha: {state: 'verified', desired: 'background', detail: 'Verified target detail'},
+        bravo: {state: 'failed', desired: 'active', detail: 'Review unsaved file'},
+        charlie: {state: 'verified', desired: 'parked'},
+    };
+    f.requests.at(-1).reply(3, JSON.stringify(results), '');
+    await settled();
+    const rows = [lifecycleRow('alpha', 'Alpha', 'background'), lifecycleRow('bravo', 'Bravo', 'active', {observed: 'partial'}),
+        lifecycleRow('charlie', 'Charlie', 'parked')];
+    await f.lifecycleReport(rows);
+    assert.equal(f.dialog.isOpen, true);
+    assert.match(f.manageView.message.text, /Bravo: Review unsaved file/);
+    assert.doesNotMatch(f.manageView.message.text, /Alpha:|Charlie:|Verified target detail/);
+    assert.match(f.manageView.m.rows.children[1].children[1].text, /Desired: Active · Observed: Partial/);
     assert.equal(f.manageView.apply.reactive, false);
 });
 
