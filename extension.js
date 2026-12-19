@@ -3,6 +3,7 @@
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Clutter from 'gi://Clutter';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
@@ -12,6 +13,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
+import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import {BUILD_REVISION} from './buildInfo.js';
 import {LoginHud} from './hudView.js';
@@ -773,6 +775,83 @@ const WORKSPACE_ICON_LIMIT = 4;
 const WORKSPACE_SCROLL_INTERVAL_MS = 200;
 const WORKSPACE_BUSY_LIMIT_US = 10 * 60 * 1000000;
 
+let WorkspaceStateSlider = null;
+
+function createWorkspaceSlider(value) {
+    WorkspaceStateSlider ??= GObject.registerClass({
+        Signals: {'choice-activated': {}},
+    }, class WorkspaceStateSlider extends Slider {
+        get value() {
+            return super.value;
+        }
+
+        set value(value) {
+            if (Number.isFinite(value))
+                super.value = Math.round(Math.max(0, Math.min(1, value)) * 2) / 2;
+        }
+
+        _getMinimumIncrement() {
+            return 0.5;
+        }
+
+        _setCurrentValue(_actor, value) {
+            // GNOME 46's BarLevel ATK setter writes the backing value directly.
+            // Route accessible writes through the same discrete property.
+            this.value = value;
+        }
+
+        vfunc_key_press_event(event) {
+            const key = event.get_key_symbol();
+            const rtl = this.get_text_direction() === Clutter.TextDirection.RTL;
+            switch (key) {
+            case Clutter.KEY_Left:
+                this.value += rtl ? 0.5 : -0.5;
+                break;
+            case Clutter.KEY_Right:
+                this.value += rtl ? -0.5 : 0.5;
+                break;
+            case Clutter.KEY_Up:
+                this.value += 0.5;
+                break;
+            case Clutter.KEY_Down:
+                this.value -= 0.5;
+                break;
+            case Clutter.KEY_Home:
+                this.value = 0;
+                break;
+            case Clutter.KEY_End:
+                this.value = 1;
+                break;
+            case Clutter.KEY_space:
+            case Clutter.KEY_Return:
+            case Clutter.KEY_KP_Enter:
+            case Clutter.KEY_ISO_Enter:
+                this.emit('choice-activated');
+                break;
+            default:
+                return super.vfunc_key_press_event(event);
+            }
+            return Clutter.EVENT_STOP;
+        }
+
+        vfunc_key_release_event(event) {
+            // Do not let the modal dialog's default Apply button consume
+            // the release of a key used for a slider choice.
+            if ([Clutter.KEY_space, Clutter.KEY_Return, Clutter.KEY_KP_Enter,
+                Clutter.KEY_ISO_Enter].includes(event.get_key_symbol()))
+                return Clutter.EVENT_STOP;
+            return Clutter.EVENT_PROPAGATE;
+        }
+
+        vfunc_scroll_event(_event) {
+            // The dialog is vertically scrollable; a wheel over a row must
+            // not accidentally queue a workspace transition.
+            return Clutter.EVENT_PROPAGATE;
+        }
+    });
+    return new WorkspaceStateSlider(value);
+}
+
 class WorkspaceSwitchMenu {
     install() {
         this._rowsData = [];
@@ -1531,32 +1610,78 @@ class WorkspaceSwitchMenu {
             detail.clutter_text.line_wrap = true;
             row.add_child(detail);
         }
-        const choices = new St.BoxLayout({style_class: 'workspace-manage-choices', visible: !this._selectedProfile});
+        const choices = new St.BoxLayout({vertical: true, style_class: 'workspace-manage-choices',
+            visible: !this._selectedProfile});
+        const slider = createWorkspaceSlider(0);
+        slider.style_class = 'slider workspace-manage-slider';
+        slider.get_accessible().accessible_description =
+            'Choose Active, Background or Parked with arrow keys or the pointer. Space selects the current state. Apply submits changes.';
+        choices.add_child(slider);
+        const labels = new St.BoxLayout({style_class: 'workspace-manage-slider-labels'});
         const buttons = [];
-        for (const target of LIFECYCLE_STATES) {
-            const label = lifecycleStateLabel(target);
-            const button = new St.Button({label, can_focus: true, reactive: true,
-                accessible_name: `${workspace.name}: ${label}`});
-            button.connect('clicked', () => {
-                if (!this._canEditLifecycle(workspace))
-                    return;
-                const pending = this._touched.has(workspace.id);
-                this._desired.set(workspace.id, target);
-                // Returning to the current desired choice cancels an edit. Clicking
-                // that choice from an untouched incomplete row queues a retry.
-                if (target === workspace.desired && (pending ||
-                    (workspace.observed === target && workspace.phase === 'idle')))
-                    this._touched.delete(workspace.id);
+        const control = {workspace, choices, slider, buttons, dragging: false, dragStart: 0, dragMoved: false, syncing: false};
+        const chooseSlider = () => {
+            if (!control.syncing)
+                this._chooseLifecycleState(workspace, LIFECYCLE_STATES[Math.round(slider.value * 2)]);
+        };
+        slider.connect('drag-begin', () => {
+            control.dragging = this._canEditLifecycle(workspace);
+            control.dragStart = slider.value;
+            control.dragMoved = false;
+        });
+        slider.connect('notify::value', () => {
+            if (control.dragging)
+                control.dragMoved ||= slider.value !== control.dragStart;
+            else
+                chooseSlider();
+        });
+        slider.connect('drag-end', () => {
+            if (control.dragging) {
+                control.dragging = false;
+                // A click on the current stop is explicit; a drag away and
+                // back leaves the existing choice (including a retry) intact.
+                if (!control.dragMoved || slider.value !== control.dragStart)
+                    chooseSlider();
                 else
-                    this._touched.add(workspace.id);
-                this._syncAll();
-            });
-            choices.add_child(button);
+                    this._syncAll();
+            }
+        });
+        slider.connect('choice-activated', chooseSlider);
+        slider.connect('destroy', () => {
+            control.syncing = true;
+            control.dragging = false;
+            slider._endDragging();
+        });
+        for (const [index, target] of LIFECYCLE_STATES.entries()) {
+            const label = lifecycleStateLabel(target);
+            const button = new St.Button({label, can_focus: true, reactive: true, x_expand: true,
+                x_align: [Clutter.ActorAlign.START, Clutter.ActorAlign.CENTER, Clutter.ActorAlign.END][index],
+                accessible_name: `${workspace.name}: ${label}`});
+            button.connect('clicked', () => this._chooseLifecycleState(workspace, target));
+            labels.add_child(button);
             buttons.push({target, button});
         }
+        choices.add_child(labels);
         row.add_child(choices);
         manage.rows.add_child(row);
-        manage.controls.push({workspace, choices, buttons});
+        manage.controls.push(control);
+    }
+
+    _chooseLifecycleState(workspace, target) {
+        if (!this._canEditLifecycle(workspace) || !LIFECYCLE_STATES.includes(target)) {
+            this._syncAll();
+            return;
+        }
+        const pending = this._touched.has(workspace.id);
+        this._desired.set(workspace.id, target);
+        // Returning to the original desired choice cancels an edit. Selecting
+        // that choice from an untouched incomplete row queues an explicit retry.
+        if (target === workspace.desired && (pending ||
+            (workspace.observed === target && workspace.phase === 'idle')))
+            this._touched.delete(workspace.id);
+        else
+            this._touched.add(workspace.id);
+        this._syncAll();
     }
 
     _canEditLifecycle(workspace = null) {
@@ -1564,10 +1689,10 @@ class WorkspaceSwitchMenu {
             (!workspace || (!this._selectedProfile && LIFECYCLE_STATES.includes(workspace.desired)));
     }
 
-    _styleChoice(button, selected, accessibleName) {
+    _styleChoice(button, selected, accessibleName, sliderLabel = false) {
         button.accessible_name = selected ? `${accessibleName}, selected` : accessibleName;
-        button.style_class = selected ? 'button workspace-manage-choice workspace-manage-chosen' :
-            'button workspace-manage-choice';
+        const style = sliderLabel ? 'workspace-manage-slider-label' : 'button workspace-manage-choice';
+        button.style_class = selected ? `${style} workspace-manage-chosen` : style;
     }
 
     _wanted(workspace, primary) {
@@ -1594,16 +1719,29 @@ class WorkspaceSwitchMenu {
         if (!manage || !this._button)
             return;
         if (this._mode === 'lifecycle') {
-            for (const {workspace, choices, buttons} of manage.controls) {
+            for (const control of manage.controls) {
+                const {workspace, choices, slider, buttons} = control;
                 choices.visible = !this._selectedProfile;
+                const enabled = this._canEditLifecycle(workspace);
+                const wanted = this._desired.get(workspace.id) ?? workspace.desired;
+                const index = LIFECYCLE_STATES.indexOf(wanted);
+                const retry = this._touched.has(workspace.id) && wanted === workspace.desired;
+                control.syncing = true;
+                if (!enabled && control.dragging) {
+                    control.dragging = false;
+                    slider._endDragging();
+                }
+                if (!control.dragging)
+                    slider.value = Math.max(0, index) / 2;
+                control.syncing = false;
+                slider.accessible_name = `${workspace.name}: ${lifecycleStateLabel(wanted)}${retry ? ' (retry queued)' : ''}`;
+                this._setEnabled(slider, enabled);
                 for (const {button, target} of buttons) {
                     const label = lifecycleStateLabel(target);
-                    const retry = this._touched.has(workspace.id) && target === workspace.desired &&
-                        this._desired.get(workspace.id) === target;
-                    button.label = retry ? `${label} (retry queued)` : label;
-                    this._styleChoice(button, !this._selectedProfile && this._desired.get(workspace.id) === target,
-                        `${workspace.name}: ${button.label}`);
-                    this._setEnabled(button, this._canEditLifecycle(workspace));
+                    button.label = retry && wanted === target ? `${label} (retry queued)` : label;
+                    this._styleChoice(button, !this._selectedProfile && wanted === target,
+                        `${workspace.name}: ${button.label}`, true);
+                    this._setEnabled(button, enabled);
                 }
             }
             for (const {button, id} of manage.profileControls) {

@@ -452,3 +452,34 @@
     padding: 4px 8px;
     font-weight: bold;
 }
+
+.workspace-manage-slider {
+    min-height: 22px;
+}
+
+.workspace-manage-slider:focus {
+    -slider-handle-border-color: #e95420;
+}
+
+.workspace-manage-slider-labels {
+    spacing: 8px;
+}
+
+.workspace-manage-slider-label {
+    font-size: 9pt;
+    padding: 3px 2px;
+    border: 0;
+    background-color: transparent;
+    box-shadow: none;
+}
+
+.workspace-manage-slider-label.workspace-manage-chosen {
+    font-weight: bold;
+    border: 0;
+    padding: 3px 2px;
+}
+
+.workspace-manage-slider-label:hover,
+.workspace-manage-slider-label:focus {
+    text-decoration: underline;
+}
