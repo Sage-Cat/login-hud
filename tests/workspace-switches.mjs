@@ -877,10 +877,13 @@ test('lifecycle partial retry must be explicit and busy disables individual/prof
     const f = fixture({legacy: false});
     let v = await openLifecycle(f, LIFECYCLE_SAMPLE, {busy: true});
     choose(v, 2, 'parked');
-    v.m.profileControls[2].button.emit('clicked');
+    const gaming = v.m.profileControls.find(item => item.id === 'gaming').button;
+    gaming.emit('clicked');
     v.apply.action();
     assert.equal(f.requests.length, 1);
-    assert.equal(v.m.profileControls[2].button.reactive, false);
+    assert.ok(v.m.profileControls.every(({button}) => !button.reactive && !button.can_focus));
+    assert.ok(v.rows.every(({choices, buttons}) => choices.visible && buttons.every(({button}) => !button.reactive)));
+    assert.equal(v.m.profileControls.find(item => item.id === null).button.accessible_name, 'Custom workspaces, selected');
     f.fireTimer();
     await f.lifecycleReport(LIFECYCLE_SAMPLE);
     v = f.manageView;
@@ -894,27 +897,58 @@ test('lifecycle partial retry must be explicit and busy disables individual/prof
 test('desktop profile is applied as one backend operation and individual edits are cleared', async () => {
     const f = fixture({legacy: false});
     const v = await openLifecycle(f);
+    assert.deepEqual(plainJson(v.m.profileControls.map(({id, button}) => [id, button.label])),
+        [['professional', 'professional'], ['gaming', 'gaming'], [null, 'Custom workspaces']]);
+    const [professional, gaming, custom] = v.m.profileControls.map(item => item.button);
+    assert.equal(custom.accessible_name, 'Custom workspaces, selected');
+    assert.ok(v.rows.every(({choices}) => choices.visible));
     choose(v, 1, 'parked');
-    const gaming = v.m.profileControls.find(item => item.id === 'gaming').button;
-    gaming.emit('clicked');
-    assert.equal(v.rows[1].buttons[0].button.reactive, false);
+    professional.emit('clicked');
+    assert.ok(v.rows.every(({choices, buttons}) => !choices.visible &&
+        buttons.every(({button}) => !button.reactive && !button.can_focus)));
     assert.equal(v.apply.reactive, true);
     assert.equal(f.requests.length, 1);
+    assert.equal(professional.accessible_name, 'Select desktop profile professional, selected');
+    gaming.emit('clicked');
     assert.match(gaming.style_class, /workspace-manage-chosen/);
-    v.m.profileControls.find(item => item.id === null).button.emit('clicked');
+    assert.equal(gaming.accessible_name, 'Select desktop profile gaming, selected');
+    assert.equal(custom.accessible_name, 'Custom workspaces');
+    assert.ok(v.rows.every(({choices}) => !choices.visible));
+    assert.match(v.m.rows.children[1].children[1].text, /Desired: Background · Observed: Background/);
+    choose(v, 1, 'active'); // a hidden choice cannot queue an individual action
+    assert.equal(f.switches._desired.get('bravo'), 'background');
+    custom.emit('clicked');
+    assert.equal(custom.accessible_name, 'Custom workspaces, selected');
     assert.equal(v.apply.reactive, false, 'individual edits were discarded');
-    assert.equal(v.rows[1].buttons[0].button.reactive, true);
+    assert.ok(v.rows.every(({choices, buttons}) => choices.visible &&
+        buttons.every(({button}) => button.reactive && button.can_focus)));
+    assert.match(v.rows[1].buttons.find(({target}) => target === 'background').button.accessible_name, /Background, selected/);
     gaming.emit('clicked');
     v.apply.action();
     assert.deepEqual(f.requests.at(-1).argv.slice(-3), ['lifecycle', 'profile', 'gaming']);
     assert.match(v.progress.text, /Applying desktop profile gaming/);
+    assert.equal(custom.reactive, false);
+    assert.ok(v.rows.every(({choices}) => !choices.visible));
     f.requests.at(-1).reply(3, '', 'Some workspaces were not changed');
     await settled();
     assert.match(v.message.text, /Some workspaces were not changed/);
     await f.lifecycleReport(LIFECYCLE_SAMPLE);
     assert.equal(f.manageView.apply.reactive, false);
+    assert.ok(f.manageView.rows.every(({choices}) => choices.visible));
+    assert.equal(f.manageView.m.profileControls.find(item => item.id === null).button.accessible_name,
+        'Custom workspaces, selected');
     assert.equal(f.dialog.isOpen, true);
     assert.match(f.manageView.message.text, /Some workspaces were not changed/);
+});
+
+test('workspace choices stay visible when no desktop profiles are configured', async () => {
+    const f = fixture({legacy: false});
+    const v = await openLifecycle(f, LIFECYCLE_SAMPLE, {profiles: []});
+    assert.equal(v.m.profileRows.visible, false);
+    assert.ok(v.rows.every(({choices}) => choices.visible));
+    choose(v, 0, 'background');
+    v.apply.action();
+    assert.deepEqual(f.requests.at(-1).argv.slice(-4), ['lifecycle', 'set', 'alpha', 'background']);
 });
 
 test('disabled lifecycle falls back to legacy; enabled malformed or failed list never does', async () => {
