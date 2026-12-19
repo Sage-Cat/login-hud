@@ -66,7 +66,8 @@ legacy discovery, fail-closed malformed enabled replies, discrete slider
 snapping, final drag selection, keyboard and accessible value changes, all six
 directed lifecycle choices and explicit partial reconciliation, cancelled
 drags, unknown-state presentation, park-first ordering and the verified
-replacement exception, rejection of all-parked batches, profile selection,
+replacement exception, compact all-parked rejection, permanent slot and older
+report compatibility, profile selection,
 submission and bounded partial failure details, verified owned
 unit presentation, busy gating, post-command observed-state verification,
 preservation of GNOME slot order, and stale

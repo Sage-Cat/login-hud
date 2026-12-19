@@ -80,11 +80,13 @@ label shows `retry queued`. Select it again to cancel. Returning a changed
 choice to its original desired state cancels the edit. An idle partial Active
 or Background workspace can be explicitly reconciled with a same-state retry.
 Retry its original state before changing between Active and Background.
-Parking normally runs before background and activation steps. If all currently
-visible GNOME slots would be parked, Apply first verifies a selected replacement
-workspace and its native slot. If no replacement is selected or all logical
-workspaces would be parked, Apply is disabled. If no replacement is verified,
-departing workspaces remain open. A row with an unknown desired state hides the slider
+Parking normally runs before background and activation steps. In compact mode,
+if all currently visible GNOME slots would be removed, Apply first verifies a
+selected replacement workspace and its native slot. Apply is disabled if no
+replacement is selected or all logical workspaces would be parked. If no
+replacement is verified, departing workspaces remain open. Permanent slots
+remain available when parked and permit every logical workspace to be parked.
+A row with an unknown desired state hides the slider
 until the backend can read and verify its state. Select a named
 desktop profile and click **Apply** to submit it as one operation. Its
 per-workspace sliders and labels are hidden.
