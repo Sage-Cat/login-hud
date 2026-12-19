@@ -504,8 +504,7 @@ test('Manage lists wsctl rows, toggles change only the wanted state and Apply st
     ]);
     assert.equal(v.rows[0].button.reactive, false);
     assert.equal(v.rows[1].button.reactive, true);
-    assert.equal(v.m.rows.children[3].children[0].children[0].children[1].text, 'partial');
-    assert.equal(v.m.rows.children[3].children[0].children[1].text, 'A window remains open');
+    assert.deepEqual(v.m.rows.children[3].children.map(child => child.text), ['Delta', undefined]);
     // A partial row always needs a step, so Apply is available straight away.
     assert.equal(v.apply.reactive, true);
     v.rows[0].button.emit('clicked');
@@ -1019,17 +1018,14 @@ test('slider does not submit any of the six directed transitions before Apply', 
     }
 });
 
-test('enabled lifecycle lists desired, observed and measured runtime; explicit state choices only', async () => {
+test('enabled lifecycle rows show only workspace names and explicit state choices', async () => {
     const f = fixture({legacy: false});
     const v = await openLifecycle(f);
     assert.deepEqual(f.requests[0].argv.slice(-3), ['lifecycle', 'list', '--json']);
     assert.equal(v.apply.reactive, false, 'partial rows must not implicitly activate or park');
-    const [alpha, , charlie] = v.m.rows.children;
-    assert.equal(alpha.children[1].text, 'Desired: Active · Observed: Active');
-    assert.match(alpha.children[2].text, /Windows: 3.*Owned units: 1 running/);
-    assert.match(charlie.children[1].text, /Desired: Parked · Observed: Partial · Parking/);
-    assert.match(charlie.children[2].text, /0 stopped, 1 unknown/);
-    assert.equal(charlie.children[3].text, 'A window remains open');
+    assert.deepEqual(v.m.rows.children.map(row => row.children.map(child => child.text)),
+        [['Alpha', undefined], ['Bravo', undefined], ['Charlie', undefined]]);
+    assert.ok(v.m.rows.children.every((row, index) => row.children[1] === v.rows[index].choices));
     choose(v, 0, 'parked');
     choose(v, 1, 'active');
     assert.equal(f.requests.length, 1);
@@ -1050,7 +1046,8 @@ test('enabled lifecycle lists desired, observed and measured runtime; explicit s
         lifecycleRow('bravo', 'Bravo', 'active'), LIFECYCLE_SAMPLE[2]]);
     assert.match(f.manageView.message.text, /Setting Alpha to Parked was incomplete.*Shared process still active/);
     assert.equal(f.dialog.isOpen, true);
-    assert.match(f.manageView.m.rows.children[1].children[1].text, /Desired: Active · Observed: Active/);
+    assert.equal(f.manageView.rows[1].workspace.observed, 'active');
+    assert.deepEqual(f.manageView.m.rows.children[1].children.map(child => child.text), ['Bravo', undefined]);
     assert.equal(f.manageView.apply.reactive, false);
     assert.deepEqual(f.gnome.names, ['Alpha', 'Bravo', 'Charlie']);
 });
@@ -1096,7 +1093,8 @@ test('desktop profile is applied as one backend operation and individual edits a
     assert.equal(gaming.accessible_name, 'Select desktop profile gaming, selected');
     assert.equal(custom.accessible_name, 'Custom workspaces');
     assert.ok(v.rows.every(({choices}) => !choices.visible));
-    assert.match(v.m.rows.children[1].children[1].text, /Desired: Background · Observed: Background/);
+    assert.deepEqual(v.m.rows.children.map(row => row.children.filter(child => child.visible !== false).map(child => child.text)),
+        [['Alpha'], ['Bravo'], ['Charlie']]);
     choose(v, 1, 'active'); // a hidden choice cannot queue an individual action
     v.rows[1].slider.value = 1;
     assert.equal(v.rows[1].slider.value, .5);
@@ -1180,7 +1178,8 @@ test('unknown lifecycle desired state cannot launch a transition', async () => {
     assert.equal(v.rows[0].buttons[0].button.reactive, false);
     assert.equal(v.rows[0].choices.visible, false);
     assert.equal(v.rows[0].slider.reactive, false);
-    assert.match(v.m.rows.children[0].children[1].text, /Desired: Unknown/);
+    assert.equal(v.rows[0].workspace.desired, 'unknown');
+    assert.deepEqual(v.m.rows.children[0].children.filter(child => child.visible !== false).map(child => child.text), ['Alpha']);
 });
 
 test('destroyed dialog discards in-flight lifecycle read, and old replies cannot replace new rows', async () => {
@@ -1565,7 +1564,8 @@ test('mixed profile receipt reports only failed targets and refreshes their obse
     assert.equal(f.dialog.isOpen, true);
     assert.match(f.manageView.message.text, /Bravo: Review unsaved file/);
     assert.doesNotMatch(f.manageView.message.text, /Alpha:|Charlie:|Verified target detail/);
-    assert.match(f.manageView.m.rows.children[1].children[1].text, /Desired: Active · Observed: Partial/);
+    assert.equal(f.manageView.rows[1].workspace.observed, 'partial');
+    assert.deepEqual(f.manageView.m.rows.children[1].children.map(child => child.text), ['Bravo', undefined]);
     assert.equal(f.manageView.apply.reactive, false);
 });
 
@@ -1676,7 +1676,9 @@ test('runtime counts require consistent measured unit population', async () => {
         {id: 'f', state: 'unknown', measured: {populated: false}},
     ];
     const v = await openLifecycle(f, [lifecycleRow('alpha', 'Alpha', 'active', {runtime})]);
-    assert.match(v.m.rows.children[0].children[2].text, /1 running, 1 stopped, 4 unknown/);
+    assert.deepEqual(plainJson(v.rows[0].workspace.runtime.map(unit => unit.state)),
+        ['running', 'stopped', 'unknown', 'unknown', 'unknown', 'unknown']);
+    assert.deepEqual(v.m.rows.children[0].children.map(child => child.text), ['Alpha', undefined]);
 });
 
 
