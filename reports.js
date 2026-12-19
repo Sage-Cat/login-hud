@@ -120,7 +120,30 @@ function lifecycleChanges(workspaces, desired, touched, profile) {
         LIFECYCLE_STATES.includes(workspace.desired) && LIFECYCLE_STATES.includes(desired.get(workspace.id)) &&
         (desired.get(workspace.id) !== workspace.desired || workspace.observed !== workspace.desired ||
             workspace.phase !== 'idle')).map(workspace => ({id: workspace.id, name: workspace.name,
-        target: desired.get(workspace.id)}));
+        target: desired.get(workspace.id)})).sort((a, b) =>
+        LIFECYCLE_STATES.indexOf(b.target) - LIFECYCLE_STATES.indexOf(a.target));
+}
+
+// Successful commands return a receipt; the follow-up list independently checks
+// whether those exact requested states still agree with actual observations.
+function verifyLifecycleSet(stdout, step) {
+    const receipt = JSON.parse(stdout);
+    if (receipt?.id !== step.id || receipt.desired !== step.target ||
+        receipt.observed !== step.target || receipt.phase !== 'idle')
+        throw new Error('Workspace State returned an unverified transition receipt.');
+}
+
+function lifecycleProfileTargets(stdout, ids) {
+    const receipts = JSON.parse(stdout);
+    if (!receipts || Array.isArray(receipts) || typeof receipts !== 'object' ||
+        Object.keys(receipts).length !== ids.length)
+        throw new Error('Workspace State returned an incomplete profile receipt.');
+    return ids.map(id => {
+        const receipt = receipts[id];
+        if (receipt?.state !== 'verified' || !LIFECYCLE_STATES.includes(receipt.desired))
+            throw new Error('Workspace State returned an unverified profile receipt.');
+        return {id, target: receipt.desired};
+    });
 }
 
 // The flagged row is primary; without a flag the first row is, but only while it is on.
@@ -553,4 +576,5 @@ export {
     normalizeGcProfiles, gcProfilePresentation, gcEventTime, hudBounds,
     normalizeWorkspaceList, workspaceMessage, primaryWorkspace, defaultDesired, workspaceChanges,
     LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleRuntimeSummary, lifecycleChanges,
+    verifyLifecycleSet, lifecycleProfileTargets,
 };

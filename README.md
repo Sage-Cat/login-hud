@@ -29,9 +29,11 @@ reports that the workspace lifecycle is enabled, choose **Active**,
 **Background**, or **Parked** for an individual workspace. The dialog shows the
 backend's desired and observed state, transition progress, checkpoint
 record status, window count, and observed owned units. Select **Apply** to
-submit your choices. Choose the same desired state explicitly to retry a partial
-or unverified transition. To apply a configured desktop profile, select its ID
-and then **Apply**; individual choices are disabled while a profile is selected.
+submit your choices. Incomplete transitions can be retried by selecting their
+current desired state. A queued retry is labeled and clicking it again cancels
+it. Returning from a changed choice to the original desired state cancels the
+change. Parking steps precede background and active steps. To apply a configured
+desktop profile, select its ID and then **Apply**; individual choices are disabled while a profile is selected.
 The backend owns all checkpoint, restore, and resource decisions. GNOME slots
 remain present even after parking.
 
@@ -43,8 +45,10 @@ report disables Apply and displays the problem.
 
 Close during progress lets the accepted work run in the backend; the top-bar
 icon shows progress or problems. The dialog refreshes after completion and
-closes a successful lifecycle operation only after the backend confirms the
-requested states. It reports incomplete operations. An unavailable backend does not prevent normal
+closes a successful lifecycle operation only after its receipt and a fresh idle
+report agree on the requested states, including every profile target. It reports
+incomplete operations and refreshes state before further changes after an
+uncertain result. An unavailable backend does not prevent normal
 GNOME workspace navigation. See [controls](docs/operations.md#workspace-management)
 and [CLI protocol](docs/protocol.md#workspace-management-cli).
 

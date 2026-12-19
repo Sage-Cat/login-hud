@@ -33,7 +33,7 @@ class Actor {
     get handlerCount() { return this.handlers.size; }
 }
 
-function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = true} = {}) {
+function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = true, spawnError = false} = {}) {
     const requests = [];
     const probes = [];
     const timers = new Map();
@@ -139,14 +139,22 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
             Settings: class {constructor() { return settings; }},
             SubprocessFlags: {STDOUT_PIPE: 1, STDERR_PIPE: 2},
             Subprocess: {new(argv) {
+                if (spawnError)
+                    throw new Error('Could not start Workspace State');
                 const command = {
                     get_if_exited: () => true,
                     get_exit_status: () => command.code,
-                    communicate_utf8_finish: result => result,
+                    communicate_utf8_finish: result => {
+                        if (result instanceof Error)
+                            throw result;
+                        return result;
+                    },
                     communicate_utf8_async(_stdin, cancellable, done) {
                         const request = {argv: Array.from(argv), cancellable, reply(code, stdout, stderr) {
                             command.code = code;
                             done(null, [true, stdout, stderr]);
+                        }, fail() {
+                            done(null, new Error('Could not read Workspace State'));
                         }};
                         // The unchanged legacy tests model an older wsctl. Keep
                         // its discovery probes separate from legacy commands.
@@ -594,11 +602,12 @@ test('Close hides the dialog while the queue continues and Manage shows the same
 });
 
 test('without wsctl the menu still switches and Manage reports the error', async () => {
-    const f = fixture();
+    const f = fixture({legacy: false});
     f.manage.emit('activate');
     await settled();
     f.requests[0].reply(127, '', 'wsctl missing');
     await settled();
+    assert.equal(f.requests.length, 1);
     const v = f.manageView;
     assert.match(v.message.text, /require Workspace State/);
     assert.equal(v.rows.length, 0);
@@ -823,6 +832,9 @@ async function openLifecycle(f, workspaces = LIFECYCLE_SAMPLE, options = {}) {
     return f.manageView;
 }
 
+const receipt = (id, desired, extra = {}) => JSON.stringify({id, desired, observed: desired, phase: 'idle', ...extra});
+const profileReceipt = targets => JSON.stringify(Object.fromEntries(Object.entries(targets).map(([id, desired]) =>
+    [id, {state: 'verified', desired}])));
 const choose = (view, row, state) => view.rows[row].buttons.find(choice => choice.target === state).button.emit('clicked');
 
 test('enabled lifecycle lists desired, observed and measured runtime; explicit state choices only', async () => {
@@ -847,12 +859,16 @@ test('enabled lifecycle lists desired, observed and measured runtime; explicit s
     f.requests.at(-1).reply(3, '', 'Shared process still active');
     await settled();
     assert.deepEqual(f.requests.at(-1).argv.slice(-4), ['lifecycle', 'set', 'bravo', 'active']);
-    f.requests.at(-1).reply(0, '', '');
+    f.requests.at(-1).reply(0, receipt('bravo', 'active'), '');
     await settled();
     assert.equal(v.m.dialog.isOpen, true);
     assert.match(v.message.text, /Setting Alpha to Parked was incomplete.*Shared process still active/);
     assert.deepEqual(f.requests.at(-1).argv.slice(-3), ['lifecycle', 'list', '--json']);
-    await f.lifecycleReport(LIFECYCLE_SAMPLE);
+    await f.lifecycleReport([lifecycleRow('alpha', 'Alpha', 'parked', {observed: 'partial'}),
+        lifecycleRow('bravo', 'Bravo', 'active'), LIFECYCLE_SAMPLE[2]]);
+    assert.match(f.manageView.message.text, /Setting Alpha to Parked was incomplete.*Shared process still active/);
+    assert.equal(f.dialog.isOpen, true);
+    assert.match(f.manageView.m.rows.children[1].children[1].text, /Desired: Active · Observed: Active/);
     assert.equal(f.manageView.apply.reactive, false);
     assert.deepEqual(f.gnome.names, ['Alpha', 'Bravo', 'Charlie']);
 });
@@ -885,6 +901,10 @@ test('desktop profile is applied as one backend operation and individual edits a
     assert.equal(v.apply.reactive, true);
     assert.equal(f.requests.length, 1);
     assert.match(gaming.style_class, /workspace-manage-chosen/);
+    v.m.profileControls.find(item => item.id === null).button.emit('clicked');
+    assert.equal(v.apply.reactive, false, 'individual edits were discarded');
+    assert.equal(v.rows[1].buttons[0].button.reactive, true);
+    gaming.emit('clicked');
     v.apply.action();
     assert.deepEqual(f.requests.at(-1).argv.slice(-3), ['lifecycle', 'profile', 'gaming']);
     assert.match(v.progress.text, /Applying desktop profile gaming/);
@@ -893,6 +913,8 @@ test('desktop profile is applied as one backend operation and individual edits a
     assert.match(v.message.text, /Some workspaces were not changed/);
     await f.lifecycleReport(LIFECYCLE_SAMPLE);
     assert.equal(f.manageView.apply.reactive, false);
+    assert.equal(f.dialog.isOpen, true);
+    assert.match(f.manageView.message.text, /Some workspaces were not changed/);
 });
 
 test('disabled lifecycle falls back to legacy; enabled malformed or failed list never does', async () => {
@@ -904,9 +926,17 @@ test('disabled lifecycle falls back to legacy; enabled malformed or failed list 
     assert.equal(f.manageView.rows[1].toggle.state, true);
     assert.equal(f.manageView.m.profileRows.visible, false);
 
+    const baseline = {version: 1, enabled: true, busy: false, profiles: [], workspaces: LIFECYCLE_SAMPLE};
     for (const bad of [
-        {code: 0, output: JSON.stringify({version: 1, enabled: true, busy: false, profiles: [],
-            workspaces: [lifecycleRow('--unsafe', 'Alpha')]})},
+        ...[
+            {...baseline, version: 2},
+            {...baseline, workspaces: [lifecycleRow('--unsafe', 'Alpha')]},
+            {...baseline, enabled: false, workspaces: [lifecycleRow('--unsafe', 'Alpha')]},
+            {...baseline, workspaces: [LIFECYCLE_SAMPLE[0], lifecycleRow('alpha', 'Duplicate')]},
+            {...baseline, workspaces: [LIFECYCLE_SAMPLE[0], lifecycleRow('delta', 'ALPHA')]},
+            {...baseline, profiles: ['gaming', 'gaming']},
+            {...baseline, profiles: ['--unsafe']},
+        ].map(report => ({code: 0, output: JSON.stringify(report)})),
         {code: 2, output: '', stderr: 'cannot read lifecycle configuration: corrupt TOML'},
     ]) {
         const g = fixture({legacy: false});
@@ -955,7 +985,7 @@ test('destroying a dialog during lifecycle Apply leaves accepted work but skips 
     assert.deepEqual(accepted.argv.slice(-4), ['lifecycle', 'set', 'alpha', 'parked']);
     f.dialog.destroy();
     assert.equal(accepted.cancellable, null);
-    accepted.reply(0, '', '');
+    accepted.reply(0, receipt('alpha', 'parked'), '');
     await settled();
     assert.deepEqual(f.requests.at(-1).argv.slice(-3), ['lifecycle', 'list', '--json']);
     assert.equal(f.requests.filter(request => request.argv[6] === 'set').length, 1);
@@ -967,7 +997,7 @@ test('lifecycle successful exit does not close until a fresh report confirms the
     let v = await openLifecycle(f);
     choose(v, 0, 'background');
     v.apply.action();
-    f.requests.at(-1).reply(0, '', '');
+    f.requests.at(-1).reply(0, receipt('alpha', 'background'), '');
     await settled();
     assert.equal(f.dialog.isOpen, true, 'wait for the authoritative list');
     await f.lifecycleReport(LIFECYCLE_SAMPLE);
@@ -976,8 +1006,247 @@ test('lifecycle successful exit does not close until a fresh report confirms the
     assert.match(v.message.text, /did not confirm the requested states/);
     choose(v, 0, 'background');
     v.apply.action();
-    f.requests.at(-1).reply(0, '', '');
+    f.requests.at(-1).reply(0, receipt('alpha', 'background'), '');
     await settled();
     await f.lifecycleReport([lifecycleRow('alpha', 'Alpha', 'background'), ...LIFECYCLE_SAMPLE.slice(1)]);
     assert.equal(f.dialog.isOpen, false);
+});
+
+test('partial row choices can be cancelled and queued retries are visibly distinct', async () => {
+    const f = fixture({legacy: false});
+    const v = await openLifecycle(f);
+    const parked = v.rows[2].buttons.find(choice => choice.target === 'parked').button;
+    choose(v, 2, 'active');
+    choose(v, 2, 'parked');
+    assert.equal(v.apply.reactive, false);
+    assert.equal(parked.label, 'Parked');
+    choose(v, 2, 'parked');
+    assert.equal(v.apply.reactive, true);
+    assert.match(parked.label, /retry queued/);
+    assert.match(parked.accessible_name, /retry queued/);
+    choose(v, 2, 'parked');
+    assert.equal(v.apply.reactive, false);
+    choose(v, 0, 'background');
+    v.apply.action();
+    f.requests.at(-1).reply(0, receipt('alpha', 'background'), '');
+    await settled();
+    assert.equal(f.requests.filter(request => request.argv.includes('set')).length, 1);
+});
+
+test('park operations precede activations and have no UI-imposed execution deadline', async () => {
+    const f = fixture({legacy: false});
+    const v = await openLifecycle(f);
+    choose(v, 1, 'active');
+    choose(v, 2, 'parked');
+    v.apply.action();
+    const first = f.requests.at(-1);
+    assert.deepEqual(first.argv.slice(-4), ['lifecycle', 'set', 'charlie', 'parked']);
+    assert.equal(first.argv[3], '0s');
+    first.reply(0, receipt('charlie', 'parked'), '');
+    await settled();
+    assert.deepEqual(f.requests.at(-1).argv.slice(-4), ['lifecycle', 'set', 'bravo', 'active']);
+});
+
+test('uncertain subprocess result stops the queue and refreshes before further choices', async () => {
+    for (const code of [124, 137, -1, 2]) {
+        const f = fixture({legacy: false});
+        const v = await openLifecycle(f);
+        choose(v, 0, 'parked');
+        choose(v, 1, 'active');
+        v.apply.action();
+        f.requests.at(-1).reply(code, '', 'Backend failure');
+        await settled();
+        assert.deepEqual(f.requests.at(-1).argv.slice(-3), ['lifecycle', 'list', '--json']);
+        assert.equal(f.requests.filter(request => request.argv.includes('set')).length, 1);
+        await f.lifecycleReport(LIFECYCLE_SAMPLE);
+        assert.equal(f.dialog.isOpen, true);
+        assert.match(f.manageView.message.text, /Remaining workspace choices were not submitted/);
+        assert.equal(f.manageView.apply.reactive, false);
+    }
+});
+
+test('destroying a dialog or the extension while the lifecycle queue waits for unlock submits no later step', async () => {
+    for (const destroyExtension of [false, true]) {
+        const f = fixture({legacy: false});
+        const v = await openLifecycle(f);
+        choose(v, 0, 'parked');
+        choose(v, 1, 'active');
+        v.apply.action();
+        f.session.isLocked = true;
+        f.requests.at(-1).reply(0, receipt('alpha', 'parked'), '');
+        await settled();
+        assert.match(v.progress.text, /Paused while the screen is locked/);
+        assert.equal(f.timers.size, 1);
+        if (destroyExtension)
+            f.switches.destroy();
+        else
+            f.dialog.destroy();
+        await settled();
+        assert.equal(f.timers.size, 0);
+        assert.equal(f.requests.filter(request => request.argv.includes('set')).length, 1);
+    }
+});
+
+const PROFILE_TARGETS = {alpha: 'background', bravo: 'active', charlie: 'parked'};
+const PROFILE_ROWS = LIFECYCLE_SAMPLE.map(row => lifecycleRow(row.id, row.name, PROFILE_TARGETS[row.id]));
+
+async function beginProfile(f) {
+    const v = await openLifecycle(f);
+    v.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
+    v.apply.action();
+    const request = f.requests.at(-1);
+    assert.deepEqual(request.argv.slice(-3), ['lifecycle', 'profile', 'gaming']);
+    assert.equal(request.argv[3], '0s');
+    request.reply(0, profileReceipt(PROFILE_TARGETS), '');
+    await settled();
+    return f.requests.at(-1);
+}
+
+test('stale profile verification cannot close or alter a newly opened dialog', async () => {
+    const f = fixture({legacy: false});
+    const old = await beginProfile(f);
+    f.dialog.destroy();
+    assert.equal(old.cancellable.cancelled, true);
+    const v = await openLifecycle(f, PROFILE_ROWS);
+    choose(v, 0, 'active');
+    assert.equal(v.apply.reactive, true);
+    old.reply(0, JSON.stringify({version: 1, enabled: true, busy: false, profiles: [], workspaces: PROFILE_ROWS}), '');
+    await settled();
+    assert.equal(f.dialog.isOpen, true);
+    assert.equal(v.apply.reactive, true);
+    assert.match(v.rows[0].buttons[0].button.style_class, /workspace-manage-chosen/);
+    assert.equal(v.message.text, '');
+});
+
+test('profile verification requires exact ID membership and receipt target states', async () => {
+    for (const rows of [PROFILE_ROWS, [...PROFILE_ROWS, lifecycleRow('delta', 'Delta', 'active', {observed: 'partial'})],
+        PROFILE_ROWS.slice(0, 2), [lifecycleRow('alpha', 'Alpha'), ...PROFILE_ROWS.slice(1)]]) {
+        const f = fixture({legacy: false});
+        await beginProfile(f);
+        await f.lifecycleReport(rows);
+        assert.equal(f.dialog.isOpen, rows !== PROFILE_ROWS);
+        if (rows !== PROFILE_ROWS)
+            assert.match(f.manageView.message.text, /did not confirm/);
+    }
+    for (const output of ['{}', profileReceipt({alpha: 'active', bravo: 'active', delta: 'parked'}),
+        JSON.stringify({alpha: {state: 'verified'}, bravo: {state: 'verified'}, charlie: {state: 'verified'}})]) {
+        const f = fixture({legacy: false});
+        const v = await openLifecycle(f);
+        v.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
+        v.apply.action();
+        f.requests.at(-1).reply(0, output, '');
+        await settled();
+        await f.lifecycleReport(PROFILE_ROWS);
+        assert.equal(f.dialog.isOpen, true);
+        assert.match(f.manageView.message.text, /profile receipt/);
+    }
+});
+
+test('individual verification requires an exact receipt and settled fresh state in an idle backend', async () => {
+    const target = lifecycleRow('alpha', 'Alpha', 'background');
+    const settledRows = [target, ...LIFECYCLE_SAMPLE.slice(1)];
+    for (const extra of [{id: 'bravo'}, {desired: 'active'}, {observed: 'partial'}, {phase: 'opening'}]) {
+        const f = fixture({legacy: false});
+        const v = await openLifecycle(f);
+        choose(v, 0, 'background');
+        v.apply.action();
+        f.requests.at(-1).reply(0, receipt('alpha', 'background', extra), '');
+        await settled();
+        await f.lifecycleReport(settledRows);
+        assert.equal(f.dialog.isOpen, true);
+        assert.match(f.manageView.message.text, /unverified transition receipt/);
+    }
+    for (const extra of [{desired: 'parked'}, {observed: 'partial'}, {phase: 'opening'}]) {
+        const f = fixture({legacy: false});
+        const v = await openLifecycle(f);
+        choose(v, 0, 'background');
+        v.apply.action();
+        f.requests.at(-1).reply(0, receipt('alpha', 'background'), '');
+        await settled();
+        await f.lifecycleReport([{...target, ...extra}, ...settledRows.slice(1)]);
+        assert.equal(f.dialog.isOpen, true);
+        assert.match(f.manageView.message.text, /did not confirm/);
+    }
+    for (const kind of ['busy', 'missing', 'failed']) {
+        const f = fixture({legacy: false});
+        const v = await openLifecycle(f);
+        choose(v, 0, 'background');
+        v.apply.action();
+        f.requests.at(-1).reply(0, receipt('alpha', 'background'), '');
+        await settled();
+        if (kind === 'failed') {
+            f.requests.at(-1).reply(2, '', 'Cannot list workspace states');
+            await settled();
+        } else {
+            await f.lifecycleReport(kind === 'missing' ? settledRows.slice(1) : settledRows, {busy: kind === 'busy'});
+        }
+        assert.equal(f.dialog.isOpen, true);
+        assert.equal(f.manageView.apply.reactive, false);
+        if (kind === 'busy') {
+            f.fireTimer();
+            await f.lifecycleReport(settledRows);
+            assert.equal(f.dialog.isOpen, false, 'later idle report confirms the original operation');
+        }
+    }
+});
+
+test('legacy fallback preserves lifecycle busy and discards a cancelled legacy list', async () => {
+    const f = fixture({legacy: false});
+    f.manage.emit('activate');
+    await f.lifecycleReport([], {enabled: false, busy: true});
+    const old = f.requests.at(-1);
+    assert.deepEqual(old.argv.slice(-3), ['workspace', 'list', '--json']);
+    f.dialog.destroy();
+    assert.equal(old.cancellable.cancelled, true);
+    f.manage.emit('activate');
+    await f.lifecycleReport([], {enabled: false, busy: true});
+    await f.report(SAMPLE);
+    assert.equal(f.manageView.rows[1].button.reactive, false);
+    old.reply(0, JSON.stringify({workspaces: [], busy: false}), '');
+    await settled();
+    assert.equal(f.manageView.rows.length, SAMPLE.length);
+    assert.equal(f.manageView.rows[1].button.reactive, false);
+});
+
+test('runtime counts require consistent measured unit population', async () => {
+    const f = fixture({legacy: false});
+    const runtime = [
+        {id: 'a', state: 'running', measured: {populated: true}},
+        {id: 'b', state: 'stopped', measured: {populated: false}},
+        {id: 'c', state: 'running', measured: {populated: false}},
+        {id: 'd', state: 'stopped', measured: {populated: true}},
+        {id: 'e', state: 'stopped'},
+        {id: 'f', state: 'unknown', measured: {populated: false}},
+    ];
+    const v = await openLifecycle(f, [lifecycleRow('alpha', 'Alpha', 'active', {runtime})]);
+    assert.match(v.m.rows.children[0].children[2].text, /1 running, 1 stopped, 4 unknown/);
+});
+
+
+test('subprocess creation and asynchronous read errors disable Apply without legacy fallback', async () => {
+    for (const spawnError of [false, true]) {
+        const f = fixture({legacy: false, spawnError});
+        f.manage.emit('activate');
+        if (!spawnError)
+            f.requests[0].fail();
+        await settled();
+        assert.equal(f.requests.length, spawnError ? 0 : 1);
+        assert.match(f.manageView.message.text, /Could not (start|read) Workspace State/);
+        assert.equal(f.manageView.rows.length, 0);
+        assert.equal(f.manageView.apply.reactive, false);
+    }
+});
+
+test('closing and reopening the same modal supersedes the original profile verification', async () => {
+    const f = fixture({legacy: false});
+    const old = await beginProfile(f);
+    const v = f.manageView;
+    v.close.action();
+    f.manage.emit('activate');
+    assert.equal(f.dialog.isOpen, true);
+    old.reply(0, JSON.stringify({version: 1, enabled: true, busy: false, profiles: [], workspaces: PROFILE_ROWS}), '');
+    await settled();
+    assert.equal(f.dialog.isOpen, true);
+    choose(f.manageView, 0, 'parked');
+    assert.equal(f.manageView.apply.reactive, true);
 });

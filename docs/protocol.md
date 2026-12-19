@@ -187,12 +187,23 @@ presented as unknown. The reported counts apply to owned units only.
 
 A user-approved individual change invokes `wsctl lifecycle set ID STATE`; a
 profile invokes `wsctl lifecycle profile ID`. Exit 0 denotes successful backend
-completion; exit 3 denotes a partial operation. The dialog refreshes its list
-and verifies the requested states before closing a successful lifecycle
-operation. A profile requires every reported workspace to have a settled desired
-and observed state. A busy report disables
-all submissions. A missing subcommand on an older wsctl or an explicit
-`enabled: false` response permits the legacy `wsctl workspace list --json` and
-`workspace on|off -- NAME` family. Malformed or failed enabled lifecycle queries
+completion; exit 3 denotes a partial operation. A successful `set` receipt is a
+JSON object containing `id`, `desired`, `observed` and `phase`; both states must
+match the requested target and the phase must be `idle`. A successful `profile`
+receipt maps every workspace ID to an object with `state: "verified"` and the
+profile's `desired` target. For example:
+
+```json
+{"research": {"state": "verified", "desired": "parked"}}
+```
+
+The dialog independently checks the receipt against the refreshed idle list.
+The profile receipt and refreshed list must contain exactly the initial list's
+workspace IDs. Every target must agree with desired and observed state, and
+phase must be `idle`. A missing or invalid receipt keeps the dialog open, stops
+unsubmitted steps, and refreshes the list. A busy report disables all submissions
+and defers verification until idle within the bounded refresh period. A missing
+subcommand on an older wsctl or an explicit `enabled: false` response permits
+the legacy `wsctl workspace list --json` and `workspace on|off -- NAME` family. Malformed or failed enabled lifecycle queries
 block Apply. The extension never falls back from a failed lifecycle mutation to
 a legacy command.

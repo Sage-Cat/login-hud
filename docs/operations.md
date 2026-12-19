@@ -71,19 +71,26 @@ cgroup. The HUD does not infer that all CPU or memory use has ceased. A recorded
 checkpoint can still require recovery; inspect the observed state and details.
 
 Select **Active**, **Background**, or **Parked** and click **Apply**. Rows left
-untouched do not start operations. Choose the current desired state explicitly
-to retry an incomplete transition. A row with an unknown desired state is
-unavailable until the backend can read and verify its state. Select a named
-desktop profile and click **Apply** to submit the profile as one operation. Choose
+untouched do not start operations. Choose the current desired state of an
+incomplete row to queue a retry. The queued button is labeled `retry queued`;
+click it again to cancel. Returning a changed choice to its original desired
+state cancels the edit. Parking steps run before background and activation
+steps. A row with an unknown desired state is unavailable until the backend can
+read and verify its state. Select a named desktop profile and click **Apply** to submit the profile as one operation. Choose
 **Individual workspaces** to discard the profile selection and edit rows again.
 A busy backend disables all choices; the existing bounded status refresh waits
 for it to become idle. A failed or partial operation keeps its summary and
 refreshes authoritative state. A successful lifecycle operation closes the
-dialog only after the refreshed list verifies the requested states. Cancel
-discards unsubmitted selections; Close during an accepted operation leaves it
-running. Destroying the dialog or disabling the extension cancels pending list
-reads and starts no further queued steps. An accepted backend operation is left
-running.
+dialog only when its operation receipt and a refreshed idle list verify the
+exact requested states. A busy result is checked again through the existing
+bounded status refresh. A missing or inconsistent receipt stops unsubmitted
+steps and refreshes the state before any retry. Cancel discards unsubmitted
+selections. Close during an accepted operation leaves it running. Destroying
+the dialog or disabling the extension cancels pending list reads and starts
+no further queued steps. Lifecycle mutations use the backend’s operational
+deadlines without a HUD-imposed execution timeout. List commands remain bounded
+by a ten-second timeout with a five-second termination grace period and reject
+lifecycle output over 2,097,152 characters after asynchronous collection.
 
 The manager only calls the documented fixed `wsctl` argv asynchronously.
 Workspace State decides safety, ownership, and the effect of activation or
