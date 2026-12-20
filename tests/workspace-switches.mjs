@@ -77,6 +77,7 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
     const idles = new Map();
     const clock = {us: 1000};
     const session = {isLocked: false, isGreeter: false};
+    const overview = {visible: false, hide() { this.visible = false; }};
     let nextTimerId = 0;
     let dialog = null;
 
@@ -226,7 +227,7 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
         Meta: {prefs_get_workspace_name: index => gnome.names[index]},
         Shell: {WindowTracker: {get_default: () => ({get_window_app: win => app(win.appId)})}},
         global: {workspace_manager: manager, get_current_time: () => 4242},
-        Main: {sessionMode: session, panel: {addToStatusArea(name, button, position, box) {
+        Main: {sessionMode: session, overview, panel: {addToStatusArea(name, button, position, box) {
             statusArea[name] = button;
             button.placement = {position, box};
         }}},
@@ -252,7 +253,7 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
     const button = statusArea['workspace-switches'];
     const [list, , manage] = button.menu.items;
     const f = {
-        switches, button, iconCalls, requests, probes, timers, idles, clock, session, statusArea, activated, gnome, manager, settings, list, manage,
+        switches, button, iconCalls, requests, probes, timers, idles, clock, session, overview, statusArea, activated, gnome, manager, settings, list, manage,
         keys: context.Clutter,
         app, window, normalizeWorkspaceList, workspaceChanges, normalizeLifecycleList,
         get dialog() { return dialog; },
@@ -288,11 +289,13 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
             return settled();
         },
         async lifecycleReport(workspaces, {busy = false, enabled = true, profiles = ['professional', 'gaming'],
-            compactWorkspaces = true} = {}) {
+            compactWorkspaces = true, profileWorkspaces} = {}) {
             await settled();
             const report = {version: 1, workspaces, profiles, busy, enabled};
             if (compactWorkspaces !== null)
                 report.compact_workspaces = compactWorkspaces;
+            if (profileWorkspaces !== undefined)
+                report.profile_workspaces = profileWorkspaces;
             requests.at(-1).reply(0, JSON.stringify(report));
             return settled();
         },
@@ -1116,11 +1119,83 @@ test('desktop profile is applied as one backend operation and individual edits a
     assert.match(v.message.text, /Some workspaces were not changed/);
     await f.lifecycleReport(LIFECYCLE_SAMPLE);
     assert.equal(f.manageView.apply.reactive, false);
-    assert.ok(f.manageView.rows.every(({choices}) => choices.visible));
-    assert.equal(f.manageView.m.profileControls.find(item => item.id === null).button.accessible_name,
-        'Custom workspaces, selected');
+    assert.ok(f.manageView.rows.every(({choices}) => !choices.visible));
+    assert.equal(f.manageView.m.profileControls.find(item => item.id === 'gaming').button.accessible_name,
+        'Select desktop profile gaming, selected');
     assert.equal(f.dialog.isOpen, true);
     assert.match(f.manageView.message.text, /Some workspaces were not changed/);
+});
+
+test('named profile lists exactly ordered member names and restores all rows in Custom', async () => {
+    const f = fixture({legacy: false});
+    const members = {professional: ['charlie', 'alpha'], gaming: ['bravo']};
+    const v = await openLifecycle(f, LIFECYCLE_SAMPLE, {profileWorkspaces: members});
+    const names = () => v.m.profileMembers.children.map(label => label.text);
+    const profile = id => v.m.profileControls.find(item => item.id === id).button;
+    assert.equal(v.m.rows.visible, true);
+    assert.equal(v.m.profileMembers.visible, false);
+    v.m.scroll.vadjustment = {value: 50};
+    profile('professional').emit('clicked');
+    assert.equal(v.m.scroll.vadjustment.value, 0);
+    assert.equal(v.m.rows.visible, false);
+    assert.equal(v.m.profileMembers.visible, true);
+    assert.deepEqual(plainJson(names()), ['Charlie', 'Alpha']);
+    profile('gaming').emit('clicked');
+    assert.deepEqual(plainJson(names()), ['Bravo']);
+    assert.ok(v.rows.every(({choices}) => !choices.visible));
+    assert.equal(f.requests.length, 1);
+    profile(null).emit('clicked');
+    assert.equal(v.m.rows.visible, true);
+    assert.equal(v.m.profileMembers.visible, false);
+    assert.ok(v.rows.every(({choices}) => choices.visible));
+    assert.equal(v.apply.reactive, false);
+});
+
+test('profile member selection persists while applying and through a failed refresh until explicitly reselected', async () => {
+    const f = fixture({legacy: false});
+    const membership = {professional: ['alpha'], gaming: ['bravo', 'charlie']};
+    const v = await openLifecycle(f, LIFECYCLE_SAMPLE, {profileWorkspaces: membership});
+    v.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
+    v.apply.action();
+    assert.equal(v.m.rows.visible, false);
+    assert.deepEqual(plainJson(v.m.profileMembers.children.map(label => label.text)), ['Bravo', 'Charlie']);
+    assert.equal(v.apply.reactive, false);
+    f.requests.at(-1).reply(3, '', 'Synthetic profile failure');
+    await settled();
+    await f.lifecycleReport(LIFECYCLE_SAMPLE, {profileWorkspaces: {...membership, gaming: ['charlie']}});
+    const refreshed = f.manageView;
+    assert.equal(refreshed.m.rows.visible, false);
+    assert.deepEqual(plainJson(refreshed.m.profileMembers.children.map(label => label.text)), ['Charlie']);
+    assert.equal(refreshed.m.profileControls.find(item => item.id === 'gaming').button.accessible_name,
+        'Select desktop profile gaming, selected');
+    assert.equal(refreshed.apply.reactive, false);
+    refreshed.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
+    assert.equal(refreshed.apply.reactive, true);
+});
+
+test('older backend with no profile membership keeps named Apply available without showing guessed names', async () => {
+    const f = fixture({legacy: false});
+    const v = await openLifecycle(f);
+    v.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
+    assert.equal(v.m.rows.visible, false);
+    assert.equal(v.m.profileMembers.visible, false);
+    assert.equal(v.m.profileMembers.children.length, 0);
+    assert.match(v.message.text, /membership is unavailable/);
+    assert.equal(v.apply.reactive, true);
+    v.apply.action();
+    assert.deepEqual(f.requests.at(-1).argv.slice(-3), ['lifecycle', 'profile', 'gaming']);
+});
+
+test('Manage and Apply dismiss Overview before any profile mutation', async () => {
+    const f = fixture({legacy: false});
+    f.overview.visible = true;
+    const v = await openLifecycle(f);
+    assert.equal(f.overview.visible, false);
+    f.overview.visible = true;
+    v.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
+    v.apply.action();
+    assert.equal(f.overview.visible, false);
+    assert.deepEqual(f.requests.at(-1).argv.slice(-3), ['lifecycle', 'profile', 'gaming']);
 });
 
 test('workspace choices stay visible when no desktop profiles are configured', async () => {
@@ -1155,6 +1230,14 @@ test('disabled lifecycle falls back to legacy; enabled malformed or failed list 
             {...baseline, compact_workspaces: null},
             {...baseline, compact_workspaces: 'false'},
             {...baseline, compact_workspaces: 1},
+            {...baseline, profile_workspaces: null},
+            {...baseline, profile_workspaces: []},
+            {...baseline, profiles: ['gaming'], profile_workspaces: {}},
+            {...baseline, profiles: ['gaming'], profile_workspaces: {gaming: ['alpha'], extra: []}},
+            {...baseline, profiles: ['gaming'], profile_workspaces: {wrong: ['alpha']}},
+            {...baseline, profiles: ['gaming'], profile_workspaces: {gaming: ['alpha', 'alpha']}},
+            {...baseline, profiles: ['gaming'], profile_workspaces: {gaming: ['unknown']}},
+            {...baseline, profiles: ['gaming'], profile_workspaces: {gaming: 'alpha'}},
         ].map(report => ({code: 0, output: JSON.stringify(report)})),
         {code: 2, output: '', stderr: 'cannot read lifecycle configuration: corrupt TOML'},
     ]) {
