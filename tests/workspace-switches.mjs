@@ -1671,6 +1671,95 @@ test('current backend profile is selected on first open, after Cancel and after 
     assert.ok(f.manageView.m.profileControls.every(row => !row.current.visible));
 });
 
+test('Cancel and reopen discard a failed profile draft after an authoritative refresh', async () => {
+    const rows = LIFECYCLE_SAMPLE.map(row => lifecycleRow(row.id, row.name, row.desired));
+    const profileWorkspaces = {professional: ['alpha', 'bravo'], gaming: ['bravo', 'charlie']};
+    for (const currentProfile of ['professional', null]) {
+        for (const busy of [false, true]) {
+            const f = fixture({legacy: false});
+            const v = await openLifecycle(f, rows, {profileWorkspaces, currentProfile: 'professional'});
+            v.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
+            v.apply.action();
+            f.requests.at(-1).reply(3, '', 'Synthetic profile failure');
+            await settled();
+            f.requests.at(-1).reply(2, '', 'Synthetic list unavailable');
+            await settled();
+            const stale = f.manageView;
+            assert.match(stale.m.profileControls.find(item => item.id === 'gaming').button.accessible_name, /selected/);
+            assert.match(stale.message.text, /last known/);
+            stale.close.action();
+            await openLifecycle(f, rows, {profileWorkspaces, currentProfile: busy ? null : currentProfile, busy});
+            if (busy) {
+                assert.equal(f.manageView.apply.reactive, false);
+                f.fireTimer();
+                await f.lifecycleReport(rows, {profileWorkspaces, currentProfile});
+            }
+            const refreshed = f.manageView;
+            const chosen = refreshed.m.profileControls.find(item => item.id === currentProfile);
+            assert.match(chosen.button.accessible_name, /selected/);
+            assert.equal(refreshed.apply.reactive, false);
+            assert.doesNotMatch(refreshed.m.profileControls.find(item => item.id === 'gaming').button.accessible_name, /selected/);
+            assert.equal(refreshed.m.rows.visible, currentProfile === null);
+            assert.equal(chosen.current.visible, currentProfile !== null);
+            assert.match(refreshed.message.text, /Synthetic profile failure/);
+        }
+    }
+});
+
+test('an authoritative refresh preserves failed draft inspection only in the original view', async () => {
+    const f = fixture({legacy: false});
+    const rows = LIFECYCLE_SAMPLE.map(row => lifecycleRow(row.id, row.name, row.desired));
+    const options = {profileWorkspaces: {professional: ['alpha', 'bravo'], gaming: ['bravo', 'charlie']},
+        currentProfile: 'professional'};
+    const v = await openLifecycle(f, rows, options);
+    v.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
+    v.apply.action();
+    f.requests.at(-1).reply(3, '', 'Synthetic profile failure');
+    await settled();
+    f.requests.at(-1).reply(2, '', 'Synthetic list unavailable');
+    await settled();
+    await openLifecycle(f, rows, options);
+    const refreshed = f.manageView;
+    assert.match(refreshed.m.profileControls.find(item => item.id === 'gaming').button.accessible_name, /selected/);
+    assert.equal(refreshed.m.profileControls.find(item => item.id === 'professional').current.visible, true);
+    assert.equal(refreshed.apply.reactive, false);
+    refreshed.close.action();
+    await openLifecycle(f, rows, options);
+    assert.match(f.manageView.m.profileControls.find(item => item.id === 'professional').button.accessible_name,
+        /selected, current/);
+});
+
+test('named profile Apply waits for an idle authoritative receipt without duplicate submission', async () => {
+    for (const reopen of [false, true]) {
+        const f = fixture({legacy: false});
+        await beginProfile(f);
+        const membership = {professional: ['alpha'], gaming: ['alpha', 'bravo']};
+        await f.lifecycleReport(PROFILE_ROWS, {busy: true, profileWorkspaces: membership, currentProfile: null});
+        const pending = f.manageView;
+        assert.equal(f.dialog.isOpen, true);
+        assert.equal(pending.apply.reactive, false);
+        assert.equal(pending.m.profileControls.every(item => !item.button.reactive), true);
+        pending.apply.action();
+        pending.apply.action();
+        assert.equal(f.requests.filter(request => request.argv.includes('profile')).length, 1);
+        assert.equal(f.timers.size, 1);
+        if (reopen) {
+            pending.close.action();
+            f.manage.emit('activate');
+        } else
+            f.fireTimer();
+        pending.apply.action();
+        await f.lifecycleReport(PROFILE_ROWS, {profileWorkspaces: membership, currentProfile: 'gaming'});
+        assert.equal(f.dialog.isOpen, reopen, 'only the original view may auto-close');
+        if (!reopen)
+            await openLifecycle(f, PROFILE_ROWS, {profileWorkspaces: membership, currentProfile: 'gaming'});
+        assert.match(f.manageView.m.profileControls.find(item => item.id === 'gaming').button.accessible_name,
+            /selected, current/);
+        assert.equal(f.manageView.apply.reactive, false);
+        assert.equal(f.requests.filter(request => request.argv.includes('profile')).length, 1);
+    }
+});
+
 test('successful profile remains selected when reopened on a backend without current_profile', async () => {
     const f = fixture({legacy: false});
     await beginProfile(f);
