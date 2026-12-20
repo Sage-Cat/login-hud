@@ -920,6 +920,7 @@ class WorkspaceSwitchMenu {
     destroy() {
         this._clearPoll();
         this._clearLockWait();
+        this._cancelOverviewWait?.();
         for (const id of this._idleIds)
             GLib.Source.remove(id);
         this._idleIds.clear();
@@ -1188,6 +1189,42 @@ class WorkspaceSwitchMenu {
         });
     }
 
+    _waitOverviewHidden() {
+        const overview = Main.overview;
+        if (!overview?.visible)
+            return Promise.resolve(true);
+        return new Promise(resolve => {
+            let signal = 0;
+            let timer = 0;
+            let finished = false;
+            const finish = hidden => {
+                if (finished)
+                    return;
+                finished = true;
+                if (signal)
+                    overview.disconnect(signal);
+                if (timer)
+                    GLib.Source.remove(timer);
+                this._cancelOverviewWait = null;
+                resolve(hidden);
+            };
+            this._cancelOverviewWait = () => finish(false);
+            signal = overview.connect('hidden', () => finish(!overview.visible));
+            timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 5, () => {
+                timer = 0;
+                finish(false);
+                return GLib.SOURCE_REMOVE;
+            });
+            try {
+                overview.hide();
+                if (!overview.visible)
+                    finish(true);
+            } catch {
+                finish(false);
+            }
+        });
+    }
+
     _run(args, timeout, cancellable = null, domain = 'workspace') {
         return new Promise((resolve, reject) => {
             const wsctl = GLib.build_filenamev([GLib.get_home_dir(), '.local', 'bin', 'wsctl']);
@@ -1292,17 +1329,24 @@ class WorkspaceSwitchMenu {
         } catch (failure) {
             if (!this._button || this._listRequest !== request)
                 return;
-            this._rowsData = [];
-            this._profiles = [];
-            this._profileWorkspaces = null;
-            this._selectedProfile = null;
+            // A selected profile can retain its last known membership for
+            // inspection. The list error disables all operations until refresh.
+            const keepProfile = this._mode === 'lifecycle' && this._profiles.includes(this._selectedProfile);
+            if (!keepProfile) {
+                this._rowsData = [];
+                this._profiles = [];
+                this._profileWorkspaces = null;
+                this._selectedProfile = null;
+                this._mode = null;
+                this._compactWorkspaces = false;
+                this._desired = new Map();
+            }
             this._profilePending = false;
-            this._mode = null;
-            this._compactWorkspaces = false;
-            this._desired = new Map();
             this._touched.clear();
             this._backendBusy = false;
             this._listError = workspaceMessage(failure.message) || 'Workspace State could not list workspaces.';
+            if (keepProfile)
+                this._listError += ' Showing the last known profile information. Open Manage to refresh.';
         }
         this._listRequest = null;
         this._listPending = false;
@@ -1336,8 +1380,10 @@ class WorkspaceSwitchMenu {
     }
 
     _progressText() {
-        const {steps, index, waiting} = this._job;
+        const {steps, index, waiting, waitingOverview} = this._job;
         const step = steps[index];
+        if (waitingOverview)
+            return `Waiting for Overview to close (${index + 1}/${steps.length})…`;
         if (waiting)
             return `Paused while the screen is locked (${index + 1}/${steps.length})…`;
         return `${this._stepLabel(step)} (${index + 1}/${steps.length})…`;
@@ -1360,10 +1406,6 @@ class WorkspaceSwitchMenu {
             this._syncAll();
             return;
         }
-        // An open Overview can defer the compositor's final window placement.
-        // Dismiss it before starting an explicitly requested desktop operation.
-        if (Main.overview?.visible)
-            Main.overview.hide();
         const {steps, replacementNames} = plan;
         const replacements = new Set();
         const lifecycle = this._mode === 'lifecycle';
@@ -1377,13 +1419,27 @@ class WorkspaceSwitchMenu {
         this._lastError = '';
         for (const [index, step] of steps.entries()) {
             job.index = index;
-            if (Main.sessionMode.isLocked) {
-                job.waiting = true;
-                this._syncAll();
-                await this._waitUnlocked();
+            while (!job.cancelled && (Main.sessionMode.isLocked || Main.overview?.visible)) {
+                if (Main.sessionMode.isLocked) {
+                    job.waiting = true;
+                    this._syncAll();
+                    await this._waitUnlocked();
+                    job.waiting = false;
+                } else {
+                    // Window placement depends on the completed native
+                    // animation, not just the initial hide request.
+                    job.waitingOverview = true;
+                    this._syncAll();
+                    const hidden = await this._waitOverviewHidden();
+                    job.waitingOverview = false;
+                    if (!hidden || Main.overview.visible) {
+                        if (!job.cancelled)
+                            errors.push('Overview did not close. Reopen Manage and apply the choices again.');
+                        job.cancelled = true;
+                    }
+                }
                 if (!this._button)
                     return;
-                job.waiting = false;
             }
             if (job.cancelled)
                 break;
@@ -1491,7 +1547,7 @@ class WorkspaceSwitchMenu {
             this._buildManage();
         const manage = this._manage;
         if (!manage.open) {
-            if (!this._job && !this._verification) {
+            if (!this._job && !this._verification && !(this._listError && this._selectedProfile)) {
                 this._touched.clear();
                 this._selectedProfile = null;
                 this._profilePending = false;
@@ -1515,6 +1571,10 @@ class WorkspaceSwitchMenu {
         if (!manage?.open)
             return;
         manage.open = false;
+        if (this._job?.waitingOverview) {
+            this._job.cancelled = true;
+            this._cancelOverviewWait?.();
+        }
         this._cancelSliderDrags();
         manage.dialog.close();
     }
@@ -1553,8 +1613,13 @@ class WorkspaceSwitchMenu {
         };
         dialog.connect('closed', () => {
             manage.open = false;
-            if (this._manage === manage)
+            if (this._manage === manage) {
+                if (this._job?.waitingOverview) {
+                    this._job.cancelled = true;
+                    this._cancelOverviewWait?.();
+                }
                 this._cancelSliderDrags();
+            }
         });
         dialog.connect('destroy', () => {
             if (this._manage !== manage)
@@ -1565,6 +1630,7 @@ class WorkspaceSwitchMenu {
             if (this._job) {
                 this._job.cancelled = true;
                 this._clearLockWait();
+                this._cancelOverviewWait?.();
             }
             this._touched.clear();
             this._selectedProfile = null;
@@ -1836,7 +1902,7 @@ class WorkspaceSwitchMenu {
         }
         const plan = this._planChanges();
         this._setEnabled(manage.applyButton, this._canApply(plan));
-        manage.closeButton.label = this._job ? 'Close' : 'Cancel';
+        manage.closeButton.label = this._job && !this._job.waitingOverview ? 'Close' : 'Cancel';
         const text = this._listPending && !this._job && this._rowsData.length === 0 ? 'Loading workspace states…' :
             this._listError || (this._backendBusy && !this._job ? 'A workspace transition is in progress…' :
                 plan.error || this._summary || (this._selectedProfile && !this._profileWorkspaces ?
