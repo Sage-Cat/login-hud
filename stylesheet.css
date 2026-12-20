@@ -407,6 +407,10 @@
     padding: 6px 4px;
 }
 
+.workspace-manage-profile-member {
+    padding: 2px 4px;
+}
+
 .workspace-manage-progress-label {
     margin-top: 8px;
     font-size: 9pt;

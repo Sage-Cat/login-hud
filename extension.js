@@ -858,7 +858,9 @@ class WorkspaceSwitchMenu {
         this._mode = null;
         this._compactWorkspaces = false;
         this._profiles = [];
+        this._profileWorkspaces = null;
         this._selectedProfile = null;
+        this._profilePending = false;
         this._desired = new Map();
         this._touched = new Set();
         this._idleIds = new Set();
@@ -1251,7 +1253,8 @@ class WorkspaceSwitchMenu {
         this._syncAll();
         let success = false;
         try {
-            const {workspaces, busy, mode, profiles, compactWorkspaces = false} = await this._listBackend(request);
+            const {workspaces, busy, mode, profiles, compactWorkspaces = false,
+                profileWorkspaces = null} = await this._listBackend(request);
             if (!this._button || this._listRequest !== request)
                 return;
             // Retain only deliberate edits in the same backend protocol. A
@@ -1259,13 +1262,18 @@ class WorkspaceSwitchMenu {
             const previous = this._desired;
             if (reset || mode !== this._mode) {
                 this._touched.clear();
-                this._selectedProfile = null;
+                this._profilePending = false;
             }
+            if (mode !== this._mode)
+                this._selectedProfile = null;
             this._mode = mode;
             this._compactWorkspaces = compactWorkspaces;
             this._profiles = profiles;
-            if (!profiles.includes(this._selectedProfile))
+            this._profileWorkspaces = profileWorkspaces;
+            if (!profiles.includes(this._selectedProfile)) {
                 this._selectedProfile = null;
+                this._profilePending = false;
+            }
             const key = workspace => mode === 'lifecycle' ? workspace.id : workspace.name;
             for (const id of [...this._touched]) {
                 if (!workspaces.some(workspace => key(workspace) === id))
@@ -1286,7 +1294,9 @@ class WorkspaceSwitchMenu {
                 return;
             this._rowsData = [];
             this._profiles = [];
+            this._profileWorkspaces = null;
             this._selectedProfile = null;
+            this._profilePending = false;
             this._mode = null;
             this._compactWorkspaces = false;
             this._desired = new Map();
@@ -1307,6 +1317,8 @@ class WorkspaceSwitchMenu {
             return {steps: [], error: '', replacementNames: []};
         if (this._mode !== 'lifecycle')
             return {steps: workspaceChanges(this._rowsData, this._desired), error: '', replacementNames: []};
+        if (this._selectedProfile && !this._profilePending)
+            return {steps: [], error: '', replacementNames: []};
         const steps = lifecycleChanges(this._rowsData, this._desired, this._touched, this._selectedProfile);
         let names;
         if (this._compactWorkspaces && steps.some(step => step.target === 'parked')) {
@@ -1348,6 +1360,10 @@ class WorkspaceSwitchMenu {
             this._syncAll();
             return;
         }
+        // An open Overview can defer the compositor's final window placement.
+        // Dismiss it before starting an explicitly requested desktop operation.
+        if (Main.overview?.visible)
+            Main.overview.hide();
         const {steps, replacementNames} = plan;
         const replacements = new Set();
         const lifecycle = this._mode === 'lifecycle';
@@ -1356,6 +1372,7 @@ class WorkspaceSwitchMenu {
         const errors = [];
         let expected = steps;
         const job = this._job = {steps, index: 0, done: 0};
+        this._profilePending = false;
         this._summary = '';
         this._lastError = '';
         for (const [index, step] of steps.entries()) {
@@ -1474,10 +1491,14 @@ class WorkspaceSwitchMenu {
             this._buildManage();
         const manage = this._manage;
         if (!manage.open) {
-            if (!this._job) {
+            if (!this._job && !this._verification) {
                 this._touched.clear();
                 this._selectedProfile = null;
+                this._profilePending = false;
+                this._renderProfileMembers();
             }
+            if (Main.overview?.visible)
+                Main.overview.hide();
             if (!manage.dialog.open(global.get_current_time()))
                 return;
             manage.open = true;
@@ -1504,10 +1525,12 @@ class WorkspaceSwitchMenu {
         const message = new St.Label({style_class: 'workspace-manage-message', visible: false});
         message.clutter_text.line_wrap = true;
         const rows = new St.BoxLayout({vertical: true, style_class: 'workspace-manage-rows'});
+        const profileMembers = new St.BoxLayout({vertical: true, visible: false});
         const profileRows = new St.BoxLayout({vertical: true, style_class: 'workspace-manage-profiles', visible: false});
         const content = new St.BoxLayout({vertical: true});
         content.add_child(profileRows);
         content.add_child(rows);
+        content.add_child(profileMembers);
         const scroll = new St.ScrollView({
             style_class: 'workspace-manage-scroll', child: content,
             hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC,
@@ -1525,7 +1548,8 @@ class WorkspaceSwitchMenu {
         for (const child of [title, message, scroll, progressLabel, track])
             dialog.contentLayout.add_child(child);
         const manage = this._manage = {
-            dialog, message, rows, profileRows, progressLabel, track, fill, open: false, controls: [], profileControls: [],
+            dialog, message, rows, profileRows, profileMembers, scroll,
+            progressLabel, track, fill, open: false, controls: [], profileControls: [],
         };
         dialog.connect('closed', () => {
             manage.open = false;
@@ -1544,6 +1568,7 @@ class WorkspaceSwitchMenu {
             }
             this._touched.clear();
             this._selectedProfile = null;
+            this._profilePending = false;
             if (this._verification) {
                 this._lastError = 'Workspace operation completed; open Manage to verify its current state.';
                 this._syncStatus();
@@ -1565,6 +1590,7 @@ class WorkspaceSwitchMenu {
         manage.rows.destroy_all_children();
         manage.controls = [];
         this._renderProfiles();
+        this._renderProfileMembers();
         if (this._mode === 'lifecycle') {
             for (const workspace of this._rowsData)
                 this._renderLifecycleRow(workspace);
@@ -1617,13 +1643,29 @@ class WorkspaceSwitchMenu {
                 if (!this._canEditLifecycle())
                     return;
                 this._selectedProfile = id;
+                this._profilePending = Boolean(id);
                 this._touched.clear();
                 this._desired = new Map(this._rowsData.map(workspace => [workspace.id, workspace.desired]));
+                this._renderProfileMembers();
+                const adjustment = manage.scroll.vadjustment ?? manage.scroll.vscroll?.adjustment;
+                if (adjustment)
+                    adjustment.value = 0;
                 this._syncAll();
             });
             profiles.add_child(button);
             manage.profileControls.push({button, id});
         }
+    }
+
+    _renderProfileMembers() {
+        const manage = this._manage;
+        if (!manage)
+            return;
+        manage.profileMembers.destroy_all_children();
+        const members = this._profileWorkspaces?.get(this._selectedProfile) ?? [];
+        const names = new Map(this._rowsData.map(workspace => [workspace.id, workspace.name]));
+        for (const id of members)
+            manage.profileMembers.add_child(new St.Label({text: names.get(id), style_class: 'workspace-manage-profile-member'}));
     }
 
     _renderLifecycleRow(workspace) {
@@ -1754,6 +1796,8 @@ class WorkspaceSwitchMenu {
         const manage = this._manage;
         if (!manage || !this._button)
             return;
+        manage.rows.visible = !this._selectedProfile;
+        manage.profileMembers.visible = Boolean(this._selectedProfile && this._profileWorkspaces?.has(this._selectedProfile));
         if (this._mode === 'lifecycle') {
             for (const control of manage.controls) {
                 const {workspace, choices, slider, buttons} = control;
@@ -1795,7 +1839,8 @@ class WorkspaceSwitchMenu {
         manage.closeButton.label = this._job ? 'Close' : 'Cancel';
         const text = this._listPending && !this._job && this._rowsData.length === 0 ? 'Loading workspace states…' :
             this._listError || (this._backendBusy && !this._job ? 'A workspace transition is in progress…' :
-                plan.error || this._summary);
+                plan.error || this._summary || (this._selectedProfile && !this._profileWorkspaces ?
+                    'Profile workspace membership is unavailable.' : ''));
         manage.message.text = text;
         manage.message.visible = Boolean(text);
         manage.progressLabel.visible = manage.track.visible = Boolean(this._job);

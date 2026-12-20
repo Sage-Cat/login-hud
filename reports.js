@@ -95,8 +95,23 @@ function normalizeLifecycleList(value) {
         return {id, name, desired, observed, phase, detail: workspaceMessage(detail),
             windows: windows ?? null, runtime: owned, checkpoint};
     });
+    let profileWorkspaces = null;
+    if (value.profile_workspaces !== undefined) {
+        const members = value.profile_workspaces;
+        if (!members || typeof members !== 'object' || Array.isArray(members) ||
+            Object.keys(members).length !== profiles.size)
+            throw new Error('Workspace State returned invalid profile membership.');
+        profileWorkspaces = new Map();
+        for (const id of profiles) {
+            const list = members[id];
+            if (!Object.hasOwn(members, id) || !Array.isArray(list) || list.length > ids.size ||
+                list.some(workspace => !ids.has(workspace)) || new Set(list).size !== list.length)
+                throw new Error('Workspace State returned invalid profile membership.');
+            profileWorkspaces.set(id, [...list]);
+        }
+    }
     return {enabled: value.enabled, busy: value.busy, compactWorkspaces: value.compact_workspaces === true,
-        profiles: [...profiles], workspaces};
+        profiles: [...profiles], profileWorkspaces, workspaces};
 }
 
 function lifecycleStateLabel(state) {
