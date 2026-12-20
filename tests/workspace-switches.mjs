@@ -77,7 +77,9 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
     const idles = new Map();
     const clock = {us: 1000};
     const session = {isLocked: false, isGreeter: false};
-    const overview = {visible: false, hide() { this.visible = false; }};
+    const overview = new Actor({visible: false, deferHide: false});
+    overview.completeHide = () => { overview.visible = false; overview.emit('hidden'); };
+    overview.hide = () => { if (!overview.deferHide) overview.completeHide(); };
     let nextTimerId = 0;
     let dialog = null;
 
@@ -1192,10 +1194,78 @@ test('Manage and Apply dismiss Overview before any profile mutation', async () =
     const v = await openLifecycle(f);
     assert.equal(f.overview.visible, false);
     f.overview.visible = true;
+    f.overview.deferHide = true;
     v.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
     v.apply.action();
+    assert.equal(f.overview.visible, true);
+    assert.equal(v.apply.reactive, false);
+    assert.match(v.progress.text, /Waiting for Overview to close/);
+    v.apply.action();
+    assert.equal(f.requests.length, 1);
+    f.overview.completeHide();
+    await settled();
     assert.equal(f.overview.visible, false);
     assert.deepEqual(f.requests.at(-1).argv.slice(-3), ['lifecycle', 'profile', 'gaming']);
+    assert.equal(f.overview.handlerCount, 0);
+    assert.equal(f.timers.size, 0);
+});
+
+test('Overview timeout or cancelling an unsubmitted Apply never invokes the profile', async () => {
+    for (const stop of ['timeout', 'close', 'destroy-dialog', 'destroy-extension']) {
+        const f = fixture({legacy: false});
+        const v = await openLifecycle(f);
+        v.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
+        f.overview.visible = true;
+        f.overview.deferHide = true;
+        v.apply.action();
+        assert.equal(f.requests.length, 1);
+        assert.equal(v.close.label, 'Cancel');
+        assert.equal(f.overview.handlerCount, 1);
+        if (stop === 'timeout')
+            f.fireTimer();
+        else if (stop === 'close')
+            v.close.action();
+        else if (stop === 'destroy-dialog')
+            f.dialog.destroy();
+        else
+            f.switches.destroy();
+        await settled();
+        f.overview.completeHide();
+        await settled();
+        assert.equal(f.requests.filter(request => request.argv.includes('profile')).length, 0);
+        assert.equal(f.overview.handlerCount, 0);
+        assert.equal(f.timers.size, 0);
+        if (stop === 'timeout')
+            assert.match(v.message.text, /Overview did not close/);
+    }
+});
+
+test('failed post-profile list preserves last known members and disables every action until refresh', async () => {
+    const f = fixture({legacy: false});
+    const profileWorkspaces = {professional: ['alpha'], gaming: ['bravo', 'charlie']};
+    const v = await openLifecycle(f, LIFECYCLE_SAMPLE, {profileWorkspaces});
+    v.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
+    v.apply.action();
+    f.requests.at(-1).reply(3, '', 'Synthetic profile failure');
+    await settled();
+    f.requests.at(-1).reply(2, '', 'Synthetic list unavailable');
+    await settled();
+    const stale = f.manageView;
+    assert.equal(stale.m.rows.visible, false);
+    assert.deepEqual(plainJson(stale.m.profileMembers.children.map(label => label.text)), ['Bravo', 'Charlie']);
+    assert.match(stale.message.text, /Synthetic list unavailable.*last known/);
+    assert.ok(stale.m.profileControls.every(({button}) => !button.reactive));
+    assert.equal(stale.apply.reactive, false);
+    const count = f.requests.length;
+    stale.apply.action();
+    assert.equal(f.requests.length, count);
+    stale.close.action();
+    const refreshed = await openLifecycle(f, LIFECYCLE_SAMPLE, {profileWorkspaces: {...profileWorkspaces, gaming: ['alpha']}});
+    assert.deepEqual(plainJson(refreshed.m.profileMembers.children.map(label => label.text)), ['Alpha']);
+    assert.equal(refreshed.m.profileControls.find(item => item.id === 'gaming').button.reactive, true);
+    assert.equal(refreshed.apply.reactive, false);
+    refreshed.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
+    assert.equal(refreshed.apply.reactive, true);
 });
 
 test('workspace choices stay visible when no desktop profiles are configured', async () => {
