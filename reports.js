@@ -110,8 +110,16 @@ function normalizeLifecycleList(value) {
             profileWorkspaces.set(id, [...list]);
         }
     }
+    const currentProfile = value.current_profile;
+    if (currentProfile !== undefined && currentProfile !== null &&
+        (!profiles.has(currentProfile) || !value.enabled || value.busy || !workspaces.length ||
+            workspaces.some(row => row.phase !== 'idle' || !LIFECYCLE_STATES.includes(row.desired) ||
+                row.desired !== row.observed) ||
+            (profileWorkspaces && workspaces.some(row =>
+                profileWorkspaces.get(currentProfile).includes(row.id) !== (row.desired !== 'parked')))))
+        throw new Error('Workspace State returned an invalid current desktop profile.');
     return {enabled: value.enabled, busy: value.busy, compactWorkspaces: value.compact_workspaces === true,
-        profiles: [...profiles], profileWorkspaces, workspaces};
+        profiles: [...profiles], profileWorkspaces, currentProfile, workspaces};
 }
 
 function lifecycleStateLabel(state) {

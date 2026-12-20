@@ -394,21 +394,41 @@
 }
 
 .workspace-manage-message {
-    max-width: 24em;
-    font-size: 9pt;
+    max-width: 38em;
+    font-size: 10pt;
+}
+
+.workspace-manage-columns {
+    spacing: 24px;
+}
+
+.workspace-manage-details {
+    spacing: 8px;
+}
+
+.workspace-manage-section-title {
+    font-weight: bold;
+    font-size: 10pt;
+    padding: 0 0 6px;
 }
 
 .workspace-manage-scroll {
-    max-height: 28em;
+    min-width: 280px;
+    max-height: 26em;
+    border-radius: 10px;
+    background-color: rgba(128, 128, 128, 0.10);
+    padding: 6px 10px;
 }
 
 .workspace-manage-row {
-    spacing: 12px;
-    padding: 6px 4px;
+    spacing: 8px;
+    padding: 10px 6px;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.18);
 }
 
 .workspace-manage-profile-member {
-    padding: 2px 4px;
+    padding: 11px 8px;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.18);
 }
 
 .workspace-manage-progress-label {
@@ -435,7 +455,40 @@
 }
 
 .workspace-manage-profiles {
-    margin-bottom: 10px;
+    min-width: 220px;
+    spacing: 4px;
+}
+
+.workspace-manage-profile-row {
+    spacing: 8px;
+}
+
+.workspace-manage-profile-button {
+    padding: 9px 12px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background-color: rgba(128, 128, 128, 0.10);
+}
+
+.workspace-manage-profile-button:hover,
+.workspace-manage-profile-button:focus {
+    background-color: rgba(128, 128, 128, 0.20);
+}
+
+.workspace-manage-profile-button.workspace-manage-chosen {
+    background-color: rgba(233, 84, 32, 0.12);
+    border: 1px solid #e95420;
+    padding: 9px 12px;
+    font-weight: bold;
+}
+
+.workspace-manage-custom {
+    margin-top: 8px;
+}
+
+.workspace-manage-current {
+    font-size: 9pt;
+    font-weight: bold;
 }
 
 .workspace-manage-choice {

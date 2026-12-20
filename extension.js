@@ -860,6 +860,9 @@ class WorkspaceSwitchMenu {
         this._profiles = [];
         this._profileWorkspaces = null;
         this._selectedProfile = null;
+        this._currentProfile = null;
+        this._profileSelectionEdited = false;
+        this._legacyProfileReceipt = null;
         this._profilePending = false;
         this._desired = new Map();
         this._touched = new Set();
@@ -1291,7 +1294,7 @@ class WorkspaceSwitchMenu {
         let success = false;
         try {
             const {workspaces, busy, mode, profiles, compactWorkspaces = false,
-                profileWorkspaces = null} = await this._listBackend(request);
+                profileWorkspaces = null, currentProfile} = await this._listBackend(request);
             if (!this._button || this._listRequest !== request)
                 return;
             // Retain only deliberate edits in the same backend protocol. A
@@ -1301,16 +1304,34 @@ class WorkspaceSwitchMenu {
                 this._touched.clear();
                 this._profilePending = false;
             }
-            if (mode !== this._mode)
-                this._selectedProfile = null;
+            if (mode !== this._mode) {
+                this._profileSelectionEdited = false;
+                this._legacyProfileReceipt = null;
+            }
             this._mode = mode;
             this._compactWorkspaces = compactWorkspaces;
             this._profiles = profiles;
             this._profileWorkspaces = profileWorkspaces;
-            if (!profiles.includes(this._selectedProfile)) {
-                this._selectedProfile = null;
+            this._hasCurrentProfile = currentProfile !== undefined;
+            const receipt = this._legacyProfileReceipt;
+            const legacyMatches = receipt && profiles.includes(receipt.id) &&
+                receipt.targets.length === workspaces.length && receipt.targets.every(({id, target}) =>
+                    workspaces.some(row => row.id === id && row.phase === 'idle' &&
+                        row.desired === target && row.observed === target)) &&
+                (!profileWorkspaces || receipt.targets.every(({id, target}) =>
+                    profileWorkspaces.get(receipt.id)?.includes(id) === (target !== 'parked')));
+            if (this._hasCurrentProfile || (!busy && !legacyMatches))
+                this._legacyProfileReceipt = null;
+            this._currentProfile = this._hasCurrentProfile ? currentProfile :
+                (!busy && legacyMatches ? receipt.id : null);
+            if (!this._profileSelectionEdited ||
+                (this._selectedProfile && !profiles.includes(this._selectedProfile))) {
+                this._selectedProfile = this._currentProfile;
+                this._profileSelectionEdited = false;
                 this._profilePending = false;
             }
+            if (this._selectedProfile === this._currentProfile)
+                this._profilePending = false;
             const key = workspace => mode === 'lifecycle' ? workspace.id : workspace.name;
             for (const id of [...this._touched]) {
                 if (!workspaces.some(workspace => key(workspace) === id))
@@ -1331,12 +1352,14 @@ class WorkspaceSwitchMenu {
                 return;
             // A selected profile can retain its last known membership for
             // inspection. The list error disables all operations until refresh.
+            this._currentProfile = null;
             const keepProfile = this._mode === 'lifecycle' && this._profiles.includes(this._selectedProfile);
             if (!keepProfile) {
                 this._rowsData = [];
                 this._profiles = [];
                 this._profileWorkspaces = null;
                 this._selectedProfile = null;
+                this._profileSelectionEdited = false;
                 this._mode = null;
                 this._compactWorkspaces = false;
                 this._desired = new Map();
@@ -1509,7 +1532,7 @@ class WorkspaceSwitchMenu {
             this._hideManage();
         this._syncAll();
         if (lifecycle && !errors.length)
-            this._verification = {view, expected, profile: Boolean(steps[0].profile)};
+            this._verification = {view, expected, profile: steps[0].profile ?? null};
         await this._loadList({reset: true});
     }
 
@@ -1526,16 +1549,29 @@ class WorkspaceSwitchMenu {
             const row = this._rowsData.find(workspace => workspace.id === step.id);
             return !row || row.phase !== 'idle' || row.observed !== row.desired || row.desired !== step.target;
         });
-        const changedProfileMembership = profile && this._rowsData.length !== expected.length;
-        if (!refreshed || this._mode !== 'lifecycle' || this._listError || unverified || changedProfileMembership) {
+        const changedProfileMembership = profile && (this._rowsData.length !== expected.length ||
+            (this._profileWorkspaces && expected.some(({id, target}) =>
+                this._profileWorkspaces.get(profile)?.includes(id) !== (target !== 'parked'))));
+        const differentCurrentProfile = profile && this._hasCurrentProfile && this._currentProfile !== profile;
+        if (!refreshed || this._mode !== 'lifecycle' || this._listError || unverified ||
+            changedProfileMembership || differentCurrentProfile) {
             this._summary = 'The updated workspace list did not confirm the requested states. Review the observed state before retrying.';
             this._lastError = this._manage?.open ? '' : this._summary;
             return;
         }
-        // Verify the completed operation even if its dialog was reopened, but
-        // only close the view from which the operation was originally sent.
-        if (this._manageView === view)
+        if (profile && !this._hasCurrentProfile && this._profiles.includes(profile)) {
+            this._legacyProfileReceipt = {id: profile, targets: expected};
+            this._currentProfile = profile;
+        }
+        // Verify a completed operation even when its dialog was reopened.
+        // Preserve a newer view's choices.
+        if (this._manageView === view) {
+            this._selectedProfile = this._currentProfile;
+            this._profileSelectionEdited = false;
+            this._profilePending = false;
+            this._renderProfileMembers();
             this._hideManage();
+        }
     }
 
     // Manage dialog
@@ -1549,7 +1585,8 @@ class WorkspaceSwitchMenu {
         if (!manage.open) {
             if (!this._job && !this._verification && !(this._listError && this._selectedProfile)) {
                 this._touched.clear();
-                this._selectedProfile = null;
+                this._selectedProfile = this._currentProfile;
+                this._profileSelectionEdited = false;
                 this._profilePending = false;
                 this._renderProfileMembers();
             }
@@ -1585,16 +1622,34 @@ class WorkspaceSwitchMenu {
         const message = new St.Label({style_class: 'workspace-manage-message', visible: false});
         message.clutter_text.line_wrap = true;
         const rows = new St.BoxLayout({vertical: true, style_class: 'workspace-manage-rows'});
-        const profileMembers = new St.BoxLayout({vertical: true, visible: false});
-        const profileRows = new St.BoxLayout({vertical: true, style_class: 'workspace-manage-profiles', visible: false});
-        const content = new St.BoxLayout({vertical: true});
-        content.add_child(profileRows);
+        const profileMembers = new St.BoxLayout({vertical: true, visible: false,
+            style_class: 'workspace-manage-members'});
+        const profileRows = new St.BoxLayout({vertical: true, style_class: 'workspace-manage-profiles',
+            visible: false, y_align: Clutter.ActorAlign.START});
+        const content = new St.BoxLayout({vertical: true, x_expand: true});
         content.add_child(rows);
         content.add_child(profileMembers);
         const scroll = new St.ScrollView({
-            style_class: 'workspace-manage-scroll', child: content,
+            style_class: 'workspace-manage-scroll', child: content, x_expand: true,
             hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC,
         });
+        const detailHeading = new St.Label({text: 'Included workspaces',
+            style_class: 'workspace-manage-section-title', visible: false});
+        const details = new St.BoxLayout({vertical: true, x_expand: true, style_class: 'workspace-manage-details'});
+        details.add_child(detailHeading);
+        details.add_child(scroll);
+        const narrow = (Main.layoutManager?.primaryMonitor?.width ?? 1024) < 680;
+        const profileScroll = new St.ScrollView({child: profileRows,
+            style_class: 'workspace-manage-profile-scroll', visible: false,
+            hscrollbar_policy: St.PolicyType.NEVER, vscrollbar_policy: St.PolicyType.AUTOMATIC,
+            y_align: Clutter.ActorAlign.START});
+        const height = Main.layoutManager?.primaryMonitor?.height ?? 768;
+        const maxHeight = Math.max(100, Math.min(420, (height - 240) / (narrow ? 2 : 1)));
+        profileScroll.style = `max-height: ${Math.floor(maxHeight)}px;`;
+        scroll.style = `max-height: ${Math.floor(maxHeight)}px;`;
+        const columns = new St.BoxLayout({x_expand: true, style_class: 'workspace-manage-columns', vertical: narrow});
+        columns.add_child(profileScroll);
+        columns.add_child(details);
         const progressLabel = new St.Label({style_class: 'workspace-manage-progress-label', visible: false});
         const track = new St.Widget({
             style_class: 'workspace-manage-progress-track', x_expand: true, height: 7, visible: false,
@@ -1605,10 +1660,10 @@ class WorkspaceSwitchMenu {
             x_expand: true, y_expand: true, scale_x: 0,
         });
         track.add_child(fill);
-        for (const child of [title, message, scroll, progressLabel, track])
+        for (const child of [title, message, columns, progressLabel, track])
             dialog.contentLayout.add_child(child);
         const manage = this._manage = {
-            dialog, message, rows, profileRows, profileMembers, scroll,
+            dialog, message, rows, profileRows, profileMembers, detailHeading, profileScroll, scroll,
             progressLabel, track, fill, open: false, controls: [], profileControls: [],
         };
         dialog.connect('closed', () => {
@@ -1634,6 +1689,7 @@ class WorkspaceSwitchMenu {
             }
             this._touched.clear();
             this._selectedProfile = null;
+            this._profileSelectionEdited = false;
             this._profilePending = false;
             if (this._verification) {
                 this._lastError = 'Workspace operation completed; open Manage to verify its current state.';
@@ -1697,19 +1753,29 @@ class WorkspaceSwitchMenu {
         const profiles = manage.profileRows;
         profiles.destroy_all_children();
         manage.profileControls = [];
-        profiles.visible = this._mode === 'lifecycle' && this._profiles.length > 0;
+        manage.profileScroll.visible = profiles.visible = this._mode === 'lifecycle' && this._profiles.length > 0;
         if (!profiles.visible)
             return;
-        profiles.add_child(new St.Label({text: 'Desktop profile', style_class: 'workspace-manage-name'}));
+        profiles.add_child(new St.Label({text: 'Desktop profile', style_class: 'workspace-manage-section-title'}));
         for (const id of [...this._profiles, null]) {
             const label = id ?? 'Custom workspaces';
-            const button = new St.Button({label, can_focus: true, reactive: true,
+            const button = new St.Button({label, can_focus: true, reactive: true, x_expand: true,
                 accessible_name: id ? `Select desktop profile ${id}` : label});
+            if (button.get_child?.())
+                button.get_child().x_align = Clutter.ActorAlign.START;
+            const current = new St.Label({text: 'Current', style_class: 'workspace-manage-current',
+                y_align: Clutter.ActorAlign.CENTER, visible: false});
+            const row = new St.BoxLayout({style_class: 'workspace-manage-profile-row'});
+            row.add_child(button);
+            const marker = new St.Bin({width: 52, child: current,
+                x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.CENTER});
+            row.add_child(marker);
             button.connect('clicked', () => {
                 if (!this._canEditLifecycle())
                     return;
                 this._selectedProfile = id;
-                this._profilePending = Boolean(id);
+                this._profileSelectionEdited = true;
+                this._profilePending = Boolean(id && id !== this._currentProfile);
                 this._touched.clear();
                 this._desired = new Map(this._rowsData.map(workspace => [workspace.id, workspace.desired]));
                 this._renderProfileMembers();
@@ -1718,8 +1784,8 @@ class WorkspaceSwitchMenu {
                     adjustment.value = 0;
                 this._syncAll();
             });
-            profiles.add_child(button);
-            manage.profileControls.push({button, id});
+            profiles.add_child(row);
+            manage.profileControls.push({button, id, current});
         }
     }
 
@@ -1863,6 +1929,8 @@ class WorkspaceSwitchMenu {
         if (!manage || !this._button)
             return;
         manage.rows.visible = !this._selectedProfile;
+        manage.detailHeading.visible = manage.profileRows.visible;
+        manage.detailHeading.text = this._selectedProfile ? 'Included workspaces' : 'Workspace states';
         manage.profileMembers.visible = Boolean(this._selectedProfile && this._profileWorkspaces?.has(this._selectedProfile));
         if (this._mode === 'lifecycle') {
             for (const control of manage.controls) {
@@ -1890,9 +1958,15 @@ class WorkspaceSwitchMenu {
                     this._setEnabled(button, enabled);
                 }
             }
-            for (const {button, id} of manage.profileControls) {
-                this._styleChoice(button, this._selectedProfile === id,
-                    id ? `Select desktop profile ${id}` : 'Custom workspaces');
+            for (const {button, id, current} of manage.profileControls) {
+                const selected = this._selectedProfile === id;
+                current.visible = id !== null && id === this._currentProfile;
+                const name = id ? `Select desktop profile ${id}` : 'Custom workspaces';
+                button.accessible_name = name + (selected ? ', selected' : '') +
+                    (current.visible ? ', current' : '');
+                button.style_class = 'workspace-manage-profile-button' +
+                    (selected ? ' workspace-manage-chosen' : '') +
+                    (id === null ? ' workspace-manage-custom' : '');
                 this._setEnabled(button, this._canEditLifecycle());
             }
         } else {
