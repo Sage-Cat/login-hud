@@ -861,7 +861,7 @@ class WorkspaceSwitchMenu {
         this._profileWorkspaces = null;
         this._selectedProfile = null;
         this._currentProfile = null;
-        this._profileSelectionEdited = false;
+        this._profileSelectionView = null;
         this._legacyProfileReceipt = null;
         this._profilePending = false;
         this._desired = new Map();
@@ -1305,7 +1305,7 @@ class WorkspaceSwitchMenu {
                 this._profilePending = false;
             }
             if (mode !== this._mode) {
-                this._profileSelectionEdited = false;
+                this._profileSelectionView = null;
                 this._legacyProfileReceipt = null;
             }
             this._mode = mode;
@@ -1324,10 +1324,15 @@ class WorkspaceSwitchMenu {
                 this._legacyProfileReceipt = null;
             this._currentProfile = this._hasCurrentProfile ? currentProfile :
                 (!busy && legacyMatches ? receipt.id : null);
-            if (!this._profileSelectionEdited ||
+            // Keep a failed draft available for inspection in its original
+            // view. Reopening Manage abandons that draft once the backend
+            // supplies an authoritative idle profile (including Custom).
+            const abandonedDraft = this._hasCurrentProfile && !busy &&
+                this._profileSelectionView !== this._manageView;
+            if (this._profileSelectionView === null || abandonedDraft ||
                 (this._selectedProfile && !profiles.includes(this._selectedProfile))) {
                 this._selectedProfile = this._currentProfile;
-                this._profileSelectionEdited = false;
+                this._profileSelectionView = null;
                 this._profilePending = false;
             }
             if (this._selectedProfile === this._currentProfile)
@@ -1359,7 +1364,7 @@ class WorkspaceSwitchMenu {
                 this._profiles = [];
                 this._profileWorkspaces = null;
                 this._selectedProfile = null;
-                this._profileSelectionEdited = false;
+                this._profileSelectionView = null;
                 this._mode = null;
                 this._compactWorkspaces = false;
                 this._desired = new Map();
@@ -1568,7 +1573,7 @@ class WorkspaceSwitchMenu {
         // Preserve a newer view's choices.
         if (this._manageView === view) {
             this._selectedProfile = this._currentProfile;
-            this._profileSelectionEdited = false;
+            this._profileSelectionView = null;
             this._profilePending = false;
             this._renderProfileMembers();
             this._hideManage();
@@ -1587,7 +1592,7 @@ class WorkspaceSwitchMenu {
             if (!this._job && !this._verification && !(this._listError && this._selectedProfile)) {
                 this._touched.clear();
                 this._selectedProfile = this._currentProfile;
-                this._profileSelectionEdited = false;
+                this._profileSelectionView = null;
                 this._profilePending = false;
                 this._renderProfileMembers();
             }
@@ -1690,7 +1695,7 @@ class WorkspaceSwitchMenu {
             }
             this._touched.clear();
             this._selectedProfile = null;
-            this._profileSelectionEdited = false;
+            this._profileSelectionView = null;
             this._profilePending = false;
             if (this._verification) {
                 this._lastError = 'Workspace operation completed; open Manage to verify its current state.';
@@ -1775,7 +1780,7 @@ class WorkspaceSwitchMenu {
                 if (!this._canEditLifecycle())
                     return;
                 this._selectedProfile = id;
-                this._profileSelectionEdited = true;
+                this._profileSelectionView = this._manageView;
                 this._profilePending = Boolean(id && id !== this._currentProfile);
                 this._touched.clear();
                 this._desired = new Map(this._rowsData.map(workspace => [workspace.id, workspace.desired]));
