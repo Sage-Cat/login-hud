@@ -68,7 +68,8 @@ directed lifecycle choices and explicit partial reconciliation, cancelled
 drags, unknown-state presentation, park-first ordering and the verified
 replacement exception, compact all-parked rejection, permanent slot and older
 report compatibility, profile selection, ordered member-only lists and
-membership validation, Overview dismissal,
+membership validation, read-only profile membership after failed list refresh,
+Overview animation completion and cancellation before subprocess launch,
 submission and bounded partial failure details, verified owned
 unit presentation, busy gating, post-command observed-state verification,
 preservation of GNOME slot order, and stale
