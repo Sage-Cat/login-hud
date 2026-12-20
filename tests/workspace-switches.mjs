@@ -1704,6 +1704,14 @@ test('profile receipt is unconfirmed when the authoritative list identifies anot
     }
 });
 
+test('legacy profile receipt is unconfirmed if the profile is no longer configured', async () => {
+    const f = fixture({legacy: false});
+    await beginProfile(f);
+    await f.lifecycleReport(PROFILE_ROWS, {profiles: ['professional']});
+    assert.equal(f.dialog.isOpen, true);
+    assert.match(f.manageView.message.text, /did not confirm/);
+});
+
 test('stale profile verification cannot close or alter a newly opened dialog', async () => {
     const f = fixture({legacy: false});
     const old = await beginProfile(f);
