@@ -159,6 +159,7 @@ Manage discovers the current backend asynchronously using `wsctl lifecycle list
   "compact_workspaces": true,
   "profiles": ["professional", "gaming"],
   "profile_workspaces": {"professional": ["research"], "gaming": ["research"]},
+  "current_profile": null,
   "workspaces": [
     {
       "id": "research",
@@ -179,6 +180,12 @@ The optional boolean `compact_workspaces` indicates that parking removes native
 GNOME slots. When true, Custom Apply preserves a visible replacement and at
 least one Active or Background target. An omitted field uses permanent slot
 behavior, as do reports with `compact_workspaces: false`.
+
+The optional `current_profile` field identifies the current named profile (a
+string from `profiles`) when all workspace states match its targets and have
+been verified idle. A null value means no profile is confirmed. Older backends
+may omit it. The UI then retains only a locally verified receipt for the
+current Shell session, while state and any supplied membership still agree.
 
 The optional `profile_workspaces` object maps every advertised profile ID to
 its ordered Active and Background workspace IDs. Each list contains unique

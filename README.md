@@ -25,8 +25,9 @@ to switch workspaces. This part uses
 only GNOME and works without Workspace State.
 
 Choose **Manage…** to open the **Workspaces** dialog. When Workspace State
-reports that the workspace lifecycle is enabled, choose **Custom workspaces**.
-Each workspace has a three-position slider for **Active**, **Background**, or
+reports that the workspace lifecycle is enabled, the profile selector highlights
+the confirmed current profile and shows its member names alongside it.
+Choose **Custom workspaces** to edit individual states. Each workspace has a three-position slider for **Active**, **Background**, or
 **Parked**. Drag the handle, click a state label, or use arrow keys and Home/End
 while the slider is focused. Workspace rows show their names and these
 controls. A named profile lists only its Active and Background workspace
@@ -42,6 +43,9 @@ last visible slot. Permanent slots allow all workspaces to be parked. To apply
 a configured desktop profile, select its ID and then **Apply**.
 Per-workspace sliders and their labels are hidden while a named profile is selected.
 Older backends without profile membership still support applying named profiles.
+When the backend omits the current profile field, the dialog remembers a
+successfully verified profile within the current extension session while its
+reported workspace states and available membership agree with the receipt.
 The backend owns all checkpoint, restore, resource and physical slot decisions.
 
 On a compatible legacy backend, or when lifecycle is explicitly disabled,
