@@ -1549,7 +1549,8 @@ class WorkspaceSwitchMenu {
             const row = this._rowsData.find(workspace => workspace.id === step.id);
             return !row || row.phase !== 'idle' || row.observed !== row.desired || row.desired !== step.target;
         });
-        const changedProfileMembership = profile && (this._rowsData.length !== expected.length ||
+        const changedProfileMembership = profile && (!this._profiles.includes(profile) ||
+            this._rowsData.length !== expected.length ||
             (this._profileWorkspaces && expected.some(({id, target}) =>
                 this._profileWorkspaces.get(profile)?.includes(id) !== (target !== 'parked'))));
         const differentCurrentProfile = profile && this._hasCurrentProfile && this._currentProfile !== profile;
