@@ -234,7 +234,7 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
             button.placement = {position, box};
         }}},
         St: {
-            Widget: Actor, Icon: Actor, Label: Actor, BoxLayout: Actor, ScrollView: Actor, Button: Actor,
+            Widget: Actor, Icon: Actor, Label: Actor, BoxLayout: Actor, ScrollView: Actor, Button: Actor, Bin: Actor,
             PolicyType: {},
         },
         PanelMenu: {Button},
@@ -291,13 +291,15 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
             return settled();
         },
         async lifecycleReport(workspaces, {busy = false, enabled = true, profiles = ['professional', 'gaming'],
-            compactWorkspaces = true, profileWorkspaces} = {}) {
+            compactWorkspaces = true, profileWorkspaces, currentProfile} = {}) {
             await settled();
             const report = {version: 1, workspaces, profiles, busy, enabled};
             if (compactWorkspaces !== null)
                 report.compact_workspaces = compactWorkspaces;
             if (profileWorkspaces !== undefined)
                 report.profile_workspaces = profileWorkspaces;
+            if (currentProfile !== undefined)
+                report.current_profile = currentProfile;
             requests.at(-1).reply(0, JSON.stringify(report));
             return settled();
         },
@@ -1637,6 +1639,70 @@ async function beginProfile(f) {
     await settled();
     return f.requests.at(-1);
 }
+
+test('current backend profile is selected on first open, after Cancel and after an external change', async () => {
+    const f = fixture({legacy: false});
+    const options = {profileWorkspaces: {professional: ['alpha', 'bravo', 'charlie'], gaming: ['alpha', 'bravo']},
+        currentProfile: 'gaming'};
+    const v = await openLifecycle(f, PROFILE_ROWS, options);
+    const control = id => f.manageView.m.profileControls.find(row => row.id === id);
+    assert.match(control('gaming').button.accessible_name, /selected, current/);
+    assert.equal(control('gaming').current.visible, true);
+    assert.equal(v.apply.reactive, false);
+    assert.deepEqual(v.m.profileMembers.children.map(row => row.text), ['Alpha', 'Bravo']);
+    control('professional').button.emit('clicked');
+    assert.equal(control('gaming').current.visible, true);
+    assert.equal(v.apply.reactive, true);
+    control('gaming').button.emit('clicked');
+    assert.equal(v.apply.reactive, false);
+    control(null).button.emit('clicked');
+    assert.equal(v.m.rows.visible, true);
+    v.close.action();
+    await openLifecycle(f, PROFILE_ROWS, options);
+    assert.match(control('gaming').button.accessible_name, /selected, current/);
+    f.manageView.close.action();
+    await openLifecycle(f, LIFECYCLE_SAMPLE.map(row => lifecycleRow(row.id, row.name)), {...options,
+        currentProfile: 'professional'});
+    assert.match(control('professional').button.accessible_name, /selected, current/);
+    assert.equal(f.manageView.apply.reactive, false);
+    f.manageView.close.action();
+    await openLifecycle(f, PROFILE_ROWS, {...options, currentProfile: null});
+    assert.match(control(null).button.accessible_name, /selected/);
+    assert.ok(f.manageView.m.profileControls.every(row => !row.current.visible));
+});
+
+test('successful profile remains selected when reopened on a backend without current_profile', async () => {
+    const f = fixture({legacy: false});
+    await beginProfile(f);
+    await f.lifecycleReport(PROFILE_ROWS);
+    assert.equal(f.dialog.isOpen, false);
+    const v = await openLifecycle(f, PROFILE_ROWS);
+    assert.match(v.m.profileControls.find(row => row.id === 'gaming').button.accessible_name, /selected, current/);
+    assert.equal(v.apply.reactive, false);
+    v.close.action();
+    await openLifecycle(f, LIFECYCLE_SAMPLE);
+    assert.match(f.manageView.m.profileControls.find(row => row.id === null).button.accessible_name, /selected/);
+});
+
+test('invalid authoritative current profile disables Apply', async () => {
+    for (const [currentProfile, busy, rows] of [['missing', false, PROFILE_ROWS],
+        ['gaming', true, PROFILE_ROWS], ['gaming', false, [{...PROFILE_ROWS[0], observed: 'partial'}, ...PROFILE_ROWS.slice(1)]]]) {
+        const f = fixture({legacy: false});
+        const v = await openLifecycle(f, rows, {currentProfile, busy});
+        assert.equal(v.apply.reactive, false);
+        assert.match(v.message.text, /invalid current desktop profile/);
+    }
+});
+
+test('profile receipt is unconfirmed when the authoritative list identifies another profile or Custom', async () => {
+    for (const currentProfile of [null, 'professional']) {
+        const f = fixture({legacy: false});
+        await beginProfile(f);
+        await f.lifecycleReport(PROFILE_ROWS, {currentProfile});
+        assert.equal(f.dialog.isOpen, true);
+        assert.match(f.manageView.message.text, /did not confirm/);
+    }
+});
 
 test('stale profile verification cannot close or alter a newly opened dialog', async () => {
     const f = fixture({legacy: false});
