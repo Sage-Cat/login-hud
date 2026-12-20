@@ -67,7 +67,8 @@ snapping, final drag selection, keyboard and accessible value changes, all six
 directed lifecycle choices and explicit partial reconciliation, cancelled
 drags, unknown-state presentation, park-first ordering and the verified
 replacement exception, compact all-parked rejection, permanent slot and older
-report compatibility, profile selection,
+report compatibility, profile selection, ordered member-only lists and
+membership validation, Overview dismissal,
 submission and bounded partial failure details, verified owned
 unit presentation, busy gating, post-command observed-state verification,
 preservation of GNOME slot order, and stale

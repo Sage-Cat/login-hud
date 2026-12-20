@@ -158,6 +158,7 @@ Manage discovers the current backend asynchronously using `wsctl lifecycle list
   "busy": false,
   "compact_workspaces": true,
   "profiles": ["professional", "gaming"],
+  "profile_workspaces": {"professional": ["research"], "gaming": ["research"]},
   "workspaces": [
     {
       "id": "research",
@@ -178,6 +179,11 @@ The optional boolean `compact_workspaces` indicates that parking removes native
 GNOME slots. When true, Custom Apply preserves a visible replacement and at
 least one Active or Background target. An omitted field uses permanent slot
 behavior, as do reports with `compact_workspaces: false`.
+
+The optional `profile_workspaces` object maps every advertised profile ID to
+its ordered Active and Background workspace IDs. Each list contains unique
+IDs present in `workspaces`. An omitted field means member names are
+unavailable. Profile selection and Apply remain supported.
 
 Workspace, runtime and profile IDs are lowercase identifiers matching
 `[a-z][a-z0-9_-]{0,47}`. Workspace names and IDs must be unique. Desired states

@@ -86,13 +86,16 @@ replacement is verified, departing workspaces remain open. Permanent slots
 remain available when parked and permit every logical workspace to be parked.
 A row with an unknown desired state hides the slider
 until the backend can read and verify its state. Select a named
-desktop profile and click **Apply** to submit it as one operation. Its
-per-workspace sliders and labels are hidden.
+desktop profile and click **Apply** to submit it as one operation. The list
+shows only its Active and Background workspace names in configured order.
+Older backends may report no membership. The profile remains selectable.
 Choose **Custom workspaces** at the end of the profile list to discard the profile selection and edit rows again.
 A busy backend disables all choices; the existing bounded status refresh waits
 for it to become idle. Closing the dialog, selecting a named profile or becoming
 busy cancels an unfinished drag. A failed or partial operation keeps its summary
-and refreshes authoritative state. A partial profile summary includes up to
+and refreshes authoritative state. A failed named profile stays selected with
+its refreshed member list. Reselect it explicitly to enable another Apply.
+A partial profile summary includes up to
 three failed workspace names and bounded backend details in Manage. A successful
 lifecycle operation closes the dialog only when its receipt and a refreshed idle list verify the
 exact requested states. Reopening Manage during an operation preserves result

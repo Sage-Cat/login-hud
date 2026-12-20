@@ -29,7 +29,8 @@ reports that the workspace lifecycle is enabled, choose **Custom workspaces**.
 Each workspace has a three-position slider for **Active**, **Background**, or
 **Parked**. Drag the handle, click a state label, or use arrow keys and Home/End
 while the slider is focused. Workspace rows show their names and these
-controls. A named profile shows only the workspace names. Select **Apply** to submit your choices. Incomplete
+controls. A named profile lists only its Active and Background workspace
+names. Select **Apply** to submit your choices. Incomplete
 transitions can be retried by clicking their current stop or label, or pressing
 Space with the current slider stop focused. A queued retry is labeled and
 selecting it again cancels it. Returning from a changed choice to the original
@@ -40,6 +41,7 @@ Active or Background workspace and verifies a replacement before parking the
 last visible slot. Permanent slots allow all workspaces to be parked. To apply
 a configured desktop profile, select its ID and then **Apply**.
 Per-workspace sliders and their labels are hidden while a named profile is selected.
+Older backends without profile membership still support applying named profiles.
 The backend owns all checkpoint, restore, resource and physical slot decisions.
 
 On a compatible legacy backend, or when lifecycle is explicitly disabled,
