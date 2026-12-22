@@ -434,6 +434,7 @@
 .workspace-manage-progress-label {
     margin-top: 8px;
     font-size: 9pt;
+    max-width: 38em;
 }
 
 .workspace-manage-progress-track {

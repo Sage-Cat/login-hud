@@ -26,6 +26,7 @@ import {
     normalizeWorkspaceList, workspaceMessage, primaryWorkspace, defaultDesired, workspaceChanges,
     LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleChanges,
     validLifecycleSlots, planLifecycleChanges, verifyLifecycleSet, lifecycleProfileTargets, lifecycleProfileFailures,
+    PROFILE_PROGRESS_FILENAME, PROFILE_PROGRESS_MAX_BYTES, normalizeProfileProgress, profileProgressText,
 } from './reports.js';
 
 export default class LoginHudExtension extends Extension {
@@ -859,8 +860,11 @@ class WorkspaceSwitchMenu {
         this._compactWorkspaces = false;
         this._profiles = [];
         this._profileWorkspaces = null;
+        this._profileProgress = false;
         this._selectedProfile = null;
         this._currentProfile = null;
+        this._lastRequestedProfile = null;
+        this._lastVerifiedProfile = null;
         this._profileSelectionView = null;
         this._legacyProfileReceipt = null;
         this._profilePending = false;
@@ -922,6 +926,7 @@ class WorkspaceSwitchMenu {
 
     destroy() {
         this._clearPoll();
+        this._stopProfileWatch(this._job);
         this._clearLockWait();
         this._cancelOverviewWait?.();
         for (const id of this._idleIds)
@@ -1124,13 +1129,15 @@ class WorkspaceSwitchMenu {
     _syncStatus() {
         if (!this._button)
             return;
-        const busy = Boolean(this._job || this._backendBusy);
+        const checkingProfile = this._verification?.progress;
+        const busy = Boolean(this._job || this._backendBusy || checkingProfile);
         const error = !busy && Boolean(this._lastError || this._listError);
         // The icon marks only a running transition or a failure; otherwise the name stands alone.
         this._icon.visible = busy || error;
         this._icon.icon_name = busy ? 'content-loading-symbolic' : 'dialog-warning-symbolic';
         const message = this._job ? this._progressText() :
-            this._backendBusy ? 'A workspace transition is in progress…' :
+            checkingProfile ? 'Checking the final desktop profile…' :
+                this._backendBusy ? 'A workspace transition is in progress…' :
                 (this._lastError || this._listError);
         const name = this._label.text;
         const base = name ? `Workspace ${name}` : 'Workspaces';
@@ -1258,6 +1265,164 @@ class WorkspaceSwitchMenu {
         request?.cancel();
     }
 
+    // The backend publishes progress in its existing atomic profile receipt.
+    // Observe only the request we are submitting; the file proves no effects
+    // and cannot complete the operation before the CLI and refreshed list do.
+    _startProfileWatch(job, profile, ids) {
+        const requestId = GLib.uuid_string_random().replace(/-/g, '');
+        const directory = Gio.File.new_for_path(GLib.build_filenamev([
+            GLib.get_user_data_dir(), 'workspace-state', 'lifecycle',
+        ]));
+        const watch = job.profileWatch = {
+            requestId, profile, ids, file: directory.get_child(PROFILE_PROGRESS_FILENAME),
+            cancellable: new Gio.Cancellable(), pending: false, dirty: false,
+        };
+        try {
+            watch.monitor = directory.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, watch.cancellable);
+            watch.monitorId = watch.monitor.connect('changed', (_monitor, file, otherFile) => {
+                if (file?.get_basename() === PROFILE_PROGRESS_FILENAME ||
+                    otherFile?.get_basename() === PROFILE_PROGRESS_FILENAME)
+                    this._scheduleProfileRead(job, watch);
+            });
+        } catch {
+            // Missing directory or unavailable monitor: the bounded local
+            // reread below still observes a later atomic replacement.
+        }
+        this._readProfileProgress(job, watch);
+        this._scheduleProfileRefresh(job, watch);
+        return requestId;
+    }
+
+    _ownsProfileWatch(job, watch) {
+        return Boolean(this._button && this._job === job && job.profileWatch === watch);
+    }
+
+    _scheduleProfileRefresh(job, watch) {
+        watch.refreshId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => {
+            watch.refreshId = 0;
+            if (this._ownsProfileWatch(job, watch)) {
+                // A provider may spend a long time in one phase. Advance the
+                // local elapsed estimate independently of journal updates.
+                if (job.profileProgress) {
+                    this._syncStatus();
+                    this._syncProgress();
+                }
+                this._scheduleProfileRead(job, watch);
+                this._scheduleProfileRefresh(job, watch);
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _scheduleProfileRead(job, watch) {
+        if (!this._ownsProfileWatch(job, watch))
+            return;
+        watch.dirty = true;
+        if (watch.pending || watch.readId)
+            return;
+        watch.readId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 75, () => {
+            watch.readId = 0;
+            this._readProfileProgress(job, watch);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    async _readProfileProgress(job, watch) {
+        if (!this._ownsProfileWatch(job, watch))
+            return;
+        watch.pending = true;
+        watch.dirty = false;
+        const file = watch.file;
+        const priority = GLib.PRIORITY_DEFAULT;
+        const attributes = 'standard::size,standard::type,unix::device,unix::inode';
+        const call = (start, finish) => new Promise((resolve, reject) => start((_source, result) => {
+            try {
+                resolve(finish(result));
+            } catch (error) {
+                reject(error);
+            }
+        }));
+        let stream;
+        try {
+            const expected = await call(done => file.query_info_async(attributes, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+                priority, watch.cancellable, done), result => file.query_info_finish(result));
+            if (!this._ownsProfileWatch(job, watch) || expected.get_file_type() !== Gio.FileType.REGULAR ||
+                expected.get_size() > PROFILE_PROGRESS_MAX_BYTES)
+                return;
+            stream = await call(done => file.read_async(priority, watch.cancellable, done), result => file.read_finish(result));
+            if (!this._ownsProfileWatch(job, watch))
+                return;
+            const info = await call(done => stream.query_info_async(attributes, priority, watch.cancellable, done),
+                result => stream.query_info_finish(result));
+            // Match the opened descriptor to the non-symlink path observation.
+            // Atomic replacement between these steps is normal; retry later.
+            if (!this._ownsProfileWatch(job, watch) || info.get_file_type() !== Gio.FileType.REGULAR ||
+                info.get_size() > PROFILE_PROGRESS_MAX_BYTES ||
+                ['unix::device', 'unix::inode'].some(attribute =>
+                    !expected.get_attribute_as_string(attribute) ||
+                    info.get_attribute_as_string(attribute) !== expected.get_attribute_as_string(attribute)))
+                return;
+            // Read at most the observed size plus one byte, even if the file
+            // grows after checking the opened descriptor.
+            const buffer = new Uint8Array(info.get_size() + 1);
+            let offset = 0;
+            while (offset < buffer.length && this._ownsProfileWatch(job, watch)) {
+                const bytes = await call(done => stream.read_bytes_async(buffer.length - offset, priority,
+                    watch.cancellable, done), result => stream.read_bytes_finish(result));
+                if (!bytes.get_size())
+                    break;
+                buffer.set(bytes.get_data(), offset);
+                offset += bytes.get_size();
+            }
+            if (!this._ownsProfileWatch(job, watch) || offset >= buffer.length)
+                return;
+            const progress = normalizeProfileProgress(JSON.parse(new TextDecoder().decode(buffer.subarray(0, offset))),
+                watch.requestId, watch.profile, watch.ids);
+            // Missing or replaced records are expected near completion.
+            if (progress && (!job.profileProgress || (progress.completed >= job.profileProgress.completed &&
+                progress.elapsed >= job.profileProgress.elapsed))) {
+                const now = GLib.get_monotonic_time();
+                // Anchor duration to the first valid receipt. Later updates
+                // may correct upwards but repeated reads do not reset it.
+                if (!job.profileClock || progress.elapsed > this._profileElapsed(job, now))
+                    job.profileClock = {elapsed: progress.elapsed, observedAt: now};
+                job.profileProgress = progress;
+                this._syncStatus();
+                this._syncProgress();
+            }
+        } catch {
+            // The progress channel is advisory.
+        } finally {
+            if (stream) {
+                try {
+                    await call(done => stream.close_async(priority, null, done), result => stream.close_finish(result));
+                } catch {
+                    // Closing a cancelled or already closed stream is best effort.
+                }
+            }
+            if (this._ownsProfileWatch(job, watch)) {
+                watch.pending = false;
+                if (watch.dirty)
+                    this._scheduleProfileRead(job, watch);
+            }
+        }
+    }
+
+    _stopProfileWatch(job) {
+        const watch = job?.profileWatch;
+        if (!watch)
+            return;
+        job.profileWatch = null;
+        if (watch.readId)
+            GLib.Source.remove(watch.readId);
+        if (watch.refreshId)
+            GLib.Source.remove(watch.refreshId);
+        if (watch.monitorId)
+            watch.monitor.disconnect(watch.monitorId);
+        watch.monitor?.cancel();
+        watch.cancellable.cancel();
+    }
+
     async _listBackend(request) {
         const lifecycle = await this._run(['list', '--json'], '10s', request, 'lifecycle');
         let lifecycleBusy = false;
@@ -1294,7 +1459,8 @@ class WorkspaceSwitchMenu {
         let success = false;
         try {
             const {workspaces, busy, mode, profiles, compactWorkspaces = false,
-                profileWorkspaces = null, currentProfile} = await this._listBackend(request);
+                profileWorkspaces = null, currentProfile, profileProgress = false,
+                lastRequestedProfile = null, lastVerifiedProfile = null} = await this._listBackend(request);
             if (!this._button || this._listRequest !== request)
                 return;
             // Retain only deliberate edits in the same backend protocol. A
@@ -1312,6 +1478,9 @@ class WorkspaceSwitchMenu {
             this._compactWorkspaces = compactWorkspaces;
             this._profiles = profiles;
             this._profileWorkspaces = profileWorkspaces;
+            this._profileProgress = profileProgress;
+            this._lastRequestedProfile = lastRequestedProfile;
+            this._lastVerifiedProfile = lastVerifiedProfile;
             this._hasCurrentProfile = currentProfile !== undefined;
             const receipt = this._legacyProfileReceipt;
             const legacyMatches = receipt && profiles.includes(receipt.id) &&
@@ -1358,6 +1527,9 @@ class WorkspaceSwitchMenu {
             // A selected profile can retain its last known membership for
             // inspection. The list error disables all operations until refresh.
             this._currentProfile = null;
+            this._profileProgress = false;
+            this._lastRequestedProfile = null;
+            this._lastVerifiedProfile = null;
             const keepProfile = this._mode === 'lifecycle' && this._profiles.includes(this._selectedProfile);
             if (!keepProfile) {
                 this._rowsData = [];
@@ -1408,13 +1580,25 @@ class WorkspaceSwitchMenu {
     }
 
     _progressText() {
-        const {steps, index, waiting, waitingOverview} = this._job;
+        const {steps, index, waiting, waitingOverview, profileProgress} = this._job;
         const step = steps[index];
         if (waitingOverview)
             return `Waiting for Overview to close (${index + 1}/${steps.length})…`;
         if (waiting)
             return `Paused while the screen is locked (${index + 1}/${steps.length})…`;
+        if (step.profile) {
+            if (!profileProgress)
+                return `${this._stepLabel(step)}…`;
+            const name = this._rowsData.find(row => row.id === profileProgress.workspace)?.name;
+            return `${this._stepLabel(step)}\n${profileProgressText(profileProgress, name, this._profileElapsed(this._job))}`;
+        }
         return `${this._stepLabel(step)} (${index + 1}/${steps.length})…`;
+    }
+
+    _profileElapsed(job, now = GLib.get_monotonic_time()) {
+        const clock = job.profileClock;
+        return clock ? clock.elapsed + Math.max(0, Math.floor((now - clock.observedAt) / 1000000)) :
+            job.profileProgress.elapsed;
     }
 
     _stepLabel(step) {
@@ -1490,7 +1674,9 @@ class WorkspaceSwitchMenu {
                 // An accepted transition belongs to the backend, even if the UI is closed.
                 // Stable IDs were validated in the report; no shell or legacy fallback.
                 // A zero timeout leaves lifecycle operations under the backend's own deadlines.
-                const {stdout, stderr, code} = step.profile ? await this._run(['profile', step.profile], '0s', null, 'lifecycle') :
+                const progressArgs = step.profile && this._profileProgress ?
+                    ['--request-id', this._startProfileWatch(job, step.profile, profileWorkspaces)] : [];
+                const {stdout, stderr, code} = step.profile ? await this._run(['profile', step.profile, ...progressArgs], '0s', null, 'lifecycle') :
                     step.reconcile ? await this._run(['reconcile', step.id], '0s', null, 'lifecycle') :
                         step.id ? await this._run(['set', step.id, step.target], '0s', null, 'lifecycle') :
                         await this._run([step.target, '--', step.name], '180s');
@@ -1516,6 +1702,8 @@ class WorkspaceSwitchMenu {
                 // An uncertain result must be refreshed before submitting more changes.
                 if (lifecycle)
                     job.cancelled = true;
+            } finally {
+                this._stopProfileWatch(job);
             }
             if (!this._button)
                 return;
@@ -1535,9 +1723,10 @@ class WorkspaceSwitchMenu {
             this._manage.fill.scale_x = 1;
         if (!errors.length && !lifecycle)
             this._hideManage();
-        this._syncAll();
         if (lifecycle && !errors.length)
-            this._verification = {view, expected, profile: steps[0].profile ?? null};
+            this._verification = {view, expected, profile: steps[0].profile ?? null,
+                progress: Boolean(steps[0].profile && this._profileProgress)};
+        this._syncAll();
         await this._loadList({reset: true});
     }
 
@@ -1657,6 +1846,7 @@ class WorkspaceSwitchMenu {
         columns.add_child(profileScroll);
         columns.add_child(details);
         const progressLabel = new St.Label({style_class: 'workspace-manage-progress-label', visible: false});
+        progressLabel.clutter_text.line_wrap = true;
         const track = new St.Widget({
             style_class: 'workspace-manage-progress-track', x_expand: true, height: 7, visible: false,
             layout_manager: new Clutter.BinLayout(),
@@ -1987,12 +2177,33 @@ class WorkspaceSwitchMenu {
             this._listError || (this._backendBusy && !this._job ? 'A workspace transition is in progress…' :
                 plan.error || this._summary || (this._selectedProfile && !this._profileWorkspaces ?
                     'Profile workspace membership is unavailable.' : ''));
-        manage.message.text = text;
-        manage.message.visible = Boolean(text);
-        manage.progressLabel.visible = manage.track.visible = Boolean(this._job);
+        const history = !this._job && !this._listPending && !this._backendBusy && !this._verification &&
+            [this._lastRequestedProfile, this._lastVerifiedProfile].some(id => id && id !== this._currentProfile) ?
+            [this._lastRequestedProfile && `Last requested: ${this._lastRequestedProfile}`,
+                this._lastVerifiedProfile && `Last verified apply: ${this._lastVerifiedProfile}`].filter(Boolean).join(' · ') : '';
+        manage.message.text = [text, history].filter(Boolean).join('\n');
+        manage.message.visible = Boolean(manage.message.text);
+        this._syncProgress();
+    }
+
+    _syncProgress() {
+        const manage = this._manage;
+        if (!manage || !this._button)
+            return;
+        const checkingProfile = this._verification?.progress;
+        manage.progressLabel.visible = Boolean(this._job || checkingProfile);
+        const step = this._job?.steps[this._job.index];
+        const progress = this._job?.profileProgress;
+        // Show only real measured completion for a profile. On an older
+        // backend or before the first correlated update use the activity label.
+        manage.track.visible = Boolean(checkingProfile || (this._job && (!step.profile || progress)));
         if (this._job) {
             manage.progressLabel.text = this._progressText();
-            manage.fill.scale_x = (this._job.done + 0.5) / this._job.steps.length;
+            manage.fill.scale_x = step.profile ? (progress ? progress.completed / progress.total : 0) :
+                (this._job.done + 0.5) / this._job.steps.length;
+        } else if (checkingProfile) {
+            manage.progressLabel.text = 'Checking the final desktop profile…';
+            manage.fill.scale_x = 1;
         }
     }
 }

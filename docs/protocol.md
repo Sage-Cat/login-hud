@@ -187,10 +187,52 @@ been verified idle. A null value means no profile is confirmed. Older backends
 may omit it. The UI then retains only a locally verified receipt for the
 current Shell session, while state and any supplied membership still agree.
 
+Optional historical `last_requested_profile` and `last_verified_profile`
+identify the last requested profile and the last fully verified apply, or
+null. These identifiers may refer to profiles since removed from the
+configuration. Manage shows this history when a settled current profile
+differs from the last request or verified apply. Only `current_profile` identifies the actual
+current profile.
+
 The optional `profile_workspaces` object maps every advertised profile ID to
 its ordered Active and Background workspace IDs. Each list contains unique
 IDs present in `workspaces`. An omitted field means member names are
 unavailable. Profile selection and Apply remain supported.
+
+The optional `profile_progress: 1` capability enables progress for one
+profile operation. Manage supplies a fresh lowercase 32-digit hexadecimal
+request ID as `wsctl lifecycle profile ID --request-id REQUEST` and observes
+the existing atomic `workspace-state/lifecycle/profile.json` receipt under
+`XDG_DATA_HOME` (default `~/.local/share`). During the operation, the version
+1 receipt includes an advisory `progress` object with these fields:
+
+```json
+{
+  "version": 1,
+  "request_id": "12345678123412341234123456789abc",
+  "workspace": "research",
+  "phase": "closing-windows",
+  "completed": 2,
+  "total": 4,
+  "current": 1,
+  "count": 3,
+  "elapsed_seconds": 15
+}
+```
+
+The request and profile IDs must match the submitted operation. The total
+matches the initial workspace set and completed matches the recorded
+outcomes. Workspace and substep counters may be null when inapplicable.
+Phase labels include planning, checkpoint, closing windows, stopping
+processes, changing native slots, restoration, placement and verification.
+The UI watches atomic file replacements, uses asynchronous bounded-size
+reads and a low-frequency local reread while the operation runs. It neither
+starts more commands nor trusts progress as proof of success. The
+elapsed time estimate uses the local monotonic clock between backend updates;
+processed workspace and substep counts only change with a valid receipt. The
+final receipt omits the progress object; completion still requires the command
+receipt and refreshed idle state. A backend without the advertised
+capability uses the original command and activity label.
 
 Workspace, runtime and profile IDs are lowercase identifiers matching
 `[a-z][a-z0-9_-]{0,47}`. Workspace names and IDs must be unique. Desired states
@@ -219,8 +261,8 @@ profile's `desired` target. For example:
 {"research": {"state": "verified", "desired": "parked"}}
 ```
 
-A partial profile can include `state: "failed"` and a `detail` string for each
-failed target. Manage displays bounded failure details only for the exact
+A partial profile can include `state: "failed"` or `state: "blocked"` and a
+`detail` string for each incomplete target. Manage displays bounded failure details only for the exact
 initial workspace IDs. These receipt details are not written to logs.
 
 The dialog independently checks the receipt against the refreshed idle list.

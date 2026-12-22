@@ -68,7 +68,8 @@ class NativeSlider extends Actor {
     }
 }
 
-function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = true, spawnError = false} = {}) {
+function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = true, spawnError = false,
+    monitorUnavailable = false} = {}) {
     const requests = [];
     const probes = [];
     const timers = new Map();
@@ -78,6 +79,56 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
     const clock = {us: 1000};
     const session = {isLocked: false, isGreeter: false};
     const overview = new Actor({visible: false, deferHide: false});
+    const profileIO = {queries: [], reads: [], monitors: [], paths: [], streams: []};
+    const makeInfo = ({type = 'regular', size = 4096, inode = '12'} = {}) => ({
+        get_file_type: () => type, get_size: () => size,
+        get_attribute_as_string: attribute => attribute === 'unix::inode' ? inode : '1',
+    });
+    const profileFile = {
+        query_info_async(_attributes, _flags, _priority, cancellable, done) {
+            profileIO.queries.push({cancellable, reply(options = {}) {
+                profileFile.info = makeInfo(options);
+                done(profileFile, profileFile.info);
+                return settled();
+            }});
+        },
+        query_info_finish(result) { return result; },
+        read_async(_priority, _cancellable, done) {
+            let remaining = null;
+            const info = profileIO.openedInfo ? makeInfo(profileIO.openedInfo) : profileFile.info;
+            profileIO.openedInfo = null;
+            const stream = {
+                query_info_async(_attributes, _priority, _cancellable, callback) { callback(stream, info); },
+                query_info_finish(result) { return result; },
+                read_bytes_async(count, _priority, cancellable, callback) {
+                    const giveBytes = () => {
+                        const data = remaining.slice(0, count);
+                        remaining = remaining.slice(data.length);
+                        callback(stream, {get_size: () => data.length, get_data: () => data});
+                    };
+                    if (remaining === null) {
+                        profileIO.reads.push({cancellable, count, reply(value) {
+                            remaining = value instanceof Uint8Array ? value :
+                                new TextEncoder().encode(JSON.stringify(value));
+                            giveBytes();
+                            return settled();
+                        }});
+                    } else {
+                        giveBytes();
+                    }
+                },
+                read_bytes_finish(result) { return result; },
+                close_async(_priority, _cancellable, callback) {
+                    stream.closed = true;
+                    callback(stream, true);
+                },
+                close_finish(result) { return result; },
+            };
+            profileIO.streams.push(stream);
+            done(profileFile, stream);
+        },
+        read_finish(result) { return result; },
+    };
     overview.completeHide = () => { overview.visible = false; overview.emit('hidden'); };
     overview.hide = () => { if (!overview.deferHide) overview.completeHide(); };
     let nextTimerId = 0;
@@ -163,6 +214,7 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
     }
     const context = {
         Extension: class {},
+        TextDecoder,
         console: {warn() {}},
         GObject: {registerClass: (...args) => args.at(-1)},
         Slider: NativeSlider,
@@ -179,6 +231,26 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
         Gio: {
             Cancellable: class {cancel() { this.cancelled = true; }},
             Settings: class {constructor() { return settings; }},
+            FileMonitorFlags: {WATCH_MOVES: 1},
+            FileQueryInfoFlags: {NOFOLLOW_SYMLINKS: 1},
+            FileType: {REGULAR: 'regular'},
+            File: {new_for_path(path) {
+                profileIO.paths.push(path);
+                return {
+                    get_child(name) {
+                        profileIO.paths.push(name);
+                        return profileFile;
+                    },
+                    monitor_directory() {
+                        if (monitorUnavailable)
+                            throw new Error('Monitor unavailable');
+                        const monitor = new Actor();
+                        monitor.cancel = () => { monitor.cancelled = true; };
+                        profileIO.monitors.push(monitor);
+                        return monitor;
+                    },
+                };
+            }},
             SubprocessFlags: {STDOUT_PIPE: 1, STDERR_PIPE: 2},
             Subprocess: {new(argv) {
                 if (spawnError)
@@ -219,7 +291,13 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
                 return nextTimerId;
             },
             get_home_dir: () => '/synthetic/home',
+            get_user_data_dir: () => '/synthetic/data',
+            uuid_string_random: () => '12345678-1234-1234-1234-123456789abc',
             build_filenamev: parts => parts.join('/'),
+            timeout_add(_priority, _milliseconds, callback) {
+                timers.set(++nextTimerId, callback);
+                return nextTimerId;
+            },
             timeout_add_seconds(_priority, _seconds, callback) {
                 timers.set(++nextTimerId, callback);
                 return nextTimerId;
@@ -256,7 +334,7 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
     const [list, , manage] = button.menu.items;
     const f = {
         switches, button, iconCalls, requests, probes, timers, idles, clock, session, overview, statusArea, activated, gnome, manager, settings, list, manage,
-        keys: context.Clutter,
+        keys: context.Clutter, profileIO,
         app, window, normalizeWorkspaceList, workspaceChanges, normalizeLifecycleList,
         get dialog() { return dialog; },
         get rows() { return list.items; },
@@ -280,8 +358,8 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
             }
         },
         // Fire the next pending timer, as GLib removes a source that returns SOURCE_REMOVE.
-        fireTimer() {
-            const [id, callback] = [...timers][0];
+        fireTimer(id = timers.keys().next().value) {
+            const callback = timers.get(id);
             timers.delete(id);
             callback();
         },
@@ -291,7 +369,8 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
             return settled();
         },
         async lifecycleReport(workspaces, {busy = false, enabled = true, profiles = ['professional', 'gaming'],
-            compactWorkspaces = true, profileWorkspaces, currentProfile} = {}) {
+            compactWorkspaces = true, profileWorkspaces, currentProfile, profileProgress,
+            lastRequestedProfile, lastVerifiedProfile} = {}) {
             await settled();
             const report = {version: 1, workspaces, profiles, busy, enabled};
             if (compactWorkspaces !== null)
@@ -300,6 +379,12 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
                 report.profile_workspaces = profileWorkspaces;
             if (currentProfile !== undefined)
                 report.current_profile = currentProfile;
+            if (profileProgress !== undefined)
+                report.profile_progress = profileProgress;
+            if (lastRequestedProfile !== undefined)
+                report.last_requested_profile = lastRequestedProfile;
+            if (lastVerifiedProfile !== undefined)
+                report.last_verified_profile = lastVerifiedProfile;
             requests.at(-1).reply(0, JSON.stringify(report));
             return settled();
         },
@@ -1639,6 +1724,197 @@ async function beginProfile(f) {
     await settled();
     return f.requests.at(-1);
 }
+
+async function beginDetailedProfile(f) {
+    const view = await openLifecycle(f, LIFECYCLE_SAMPLE, {profileProgress: 1});
+    view.m.profileControls.find(item => item.id === 'gaming').button.emit('clicked');
+    view.apply.action();
+    const command = f.requests.at(-1);
+    const requestId = command.argv.at(-1);
+    assert.match(requestId, /^[a-f0-9]{32}$/);
+    assert.deepEqual(command.argv.slice(-5), ['lifecycle', 'profile', 'gaming', '--request-id', requestId]);
+    return {view, command, requestId};
+}
+
+function progressReceipt(requestId, progress = {}, outcomes = {}) {
+    return {
+        version: 1, id: 'gaming', token: 'a'.repeat(32), targets: PROFILE_TARGETS, outcomes,
+        progress: {version: 1, request_id: requestId, workspace: 'bravo', phase: 'closing-windows',
+            completed: Object.keys(outcomes).length, total: 3, current: 1, count: 2, elapsed_seconds: 15, ...progress},
+    };
+}
+
+test('profile progress is correlated, follows atomic replacements, and survives closing Manage', async () => {
+    const f = fixture({legacy: false});
+    const {view, command, requestId} = await beginDetailedProfile(f);
+    const {queries, reads, monitors, paths} = f.profileIO;
+    assert.deepEqual(paths, ['/synthetic/data/workspace-state/lifecycle', 'profile.json']);
+    assert.equal(view.m.track.visible, false);
+    assert.equal(view.fill.scale_x, 0);
+    await queries[0].reply();
+    // A profile of the same name from a prior operation must not be shown.
+    await reads[0].reply(progressReceipt('b'.repeat(32)));
+    assert.equal(view.m.track.visible, false);
+    const monitor = monitors[0];
+    const named = name => ({get_basename: () => name});
+    monitor.emit('changed', named('.profile.tmp'), named('profile.json'));
+    monitor.emit('changed', named('profile.json'), null);
+    assert.equal(f.timers.size, 2, 'rename notifications are coalesced into one read');
+    f.fireTimer([...f.timers.keys()].at(-1));
+    await queries[1].reply();
+    const outcomes = {alpha: {state: 'verified', desired: 'background'}};
+    await reads[1].reply(progressReceipt(requestId, {}, outcomes));
+    assert.match(view.progress.text, /Bravo: Closing windows \(1\/2\)/);
+    assert.match(view.progress.text, /1\/3 processed · 1 verified · 0 blocked · 0 failed · ≈15s elapsed/);
+    assert.equal(view.fill.scale_x, 1 / 3);
+    assert.equal(view.m.track.visible, true);
+    view.close.action();
+    assert.equal(f.dialog.isOpen, false);
+    assert.equal(monitor.cancelled, undefined);
+    f.manage.emit('activate');
+    assert.equal(f.dialog.isOpen, true);
+    assert.match(f.manageView.progress.text, /Bravo: Closing windows/);
+    assert.equal(f.requests.filter(request => request.argv.includes('profile')).length, 1);
+
+    // A notification during a read schedules only one follow-up.
+    monitor.emit('changed', named('profile.json'), null);
+    f.fireTimer([...f.timers.keys()].at(-1));
+    await queries[2].reply();
+    monitor.emit('changed', named('profile.json'), null);
+    monitor.emit('changed', named('profile.json'), null);
+    await reads[2].reply(progressReceipt(requestId, {phase: 'stopping-processes', current: null, count: null}, outcomes));
+    assert.match(view.progress.text, /Stopping owned processes/);
+    assert.equal(f.timers.size, 2);
+    f.fireTimer([...f.timers.keys()].at(-1));
+    await queries[3].reply();
+    command.reply(0, profileReceipt(PROFILE_TARGETS), '');
+    await settled();
+    assert.equal(monitor.cancelled, true);
+    assert.equal(monitor.handlerCount, 0);
+    assert.equal(reads[3].cancellable.cancelled, true);
+    assert.equal(f.timers.size, 0);
+    await reads[3].reply(progressReceipt(requestId, {workspace: 'charlie', phase: 'placing-windows'}, outcomes));
+    assert.match(f.manageView.progress.text, /Checking the final desktop profile/);
+    assert.equal(f.manageView.m.track.visible, true);
+    await f.lifecycleReport(PROFILE_ROWS, {profileProgress: 1});
+    assert.equal(f.manageView.progress.visible, false);
+    assert.equal(f.dialog.isOpen, true, 'the reopened dialog stays visible after verification');
+});
+
+test('unavailable profile monitor uses a local bounded reread without querying lifecycle list', async () => {
+    const f = fixture({legacy: false, monitorUnavailable: true});
+    const {view, command, requestId} = await beginDetailedProfile(f);
+    const {queries, reads} = f.profileIO;
+    await queries[0].reply({type: 'symlink'});
+    assert.equal(reads.length, 0);
+    f.fireTimer();
+    f.fireTimer();
+    await queries[1].reply({size: 2 * 1024 * 1024 + 1});
+    assert.equal(reads.length, 0);
+    f.fireTimer();
+    f.fireTimer();
+    await queries[2].reply();
+    await reads[0].reply(progressReceipt(requestId, {total: 100}));
+    assert.equal(view.m.track.visible, false);
+    f.fireTimer();
+    f.fireTimer();
+    await queries[3].reply();
+    await reads[1].reply(progressReceipt(requestId, {phase: 'checkpoint', current: null, count: null}));
+    assert.match(view.progress.text, /Saving application state/);
+    assert.equal(view.fill.scale_x, 0);
+    assert.equal(f.requests.length, 2, 'the profile receipt is read without expensive list commands');
+    command.reply(3, JSON.stringify({...JSON.parse(profileReceipt(PROFILE_TARGETS)),
+        bravo: {state: 'blocked', desired: 'active', detail: 'Application refused to close'}}), '');
+    await settled();
+    await f.lifecycleReport(LIFECYCLE_SAMPLE, {profileProgress: 1});
+    assert.match(view.message.text, /Bravo: Blocked. Application refused to close/);
+    assert.equal(f.timers.size, 0);
+    assert.equal(view.progress.visible, false);
+});
+
+test('a long phase advances its approximate elapsed time without a new receipt or list rebuild', async () => {
+    const f = fixture({legacy: false});
+    const {view, requestId} = await beginDetailedProfile(f);
+    await f.profileIO.queries[0].reply();
+    const receipt = progressReceipt(requestId);
+    await f.profileIO.reads[0].reply(receipt);
+    assert.match(view.progress.text, /≈15s elapsed/);
+    const rows = view.m.controls;
+    f.clock.us += 20 * 1000000;
+    f.fireTimer();
+    assert.match(view.progress.text, /≈35s elapsed/);
+    assert.equal(view.m.controls, rows);
+    assert.equal(view.fill.scale_x, 0);
+    f.fireTimer();
+    await f.profileIO.queries[1].reply();
+    await f.profileIO.reads[1].reply(receipt);
+    assert.match(view.progress.text, /≈35s elapsed/, 'a duplicate receipt must not restart the clock');
+    f.clock.us += 2 * 1000000;
+    f.fireTimer();
+    assert.match(view.progress.text, /≈37s elapsed/);
+    assert.equal(f.requests.length, 2);
+    f.switches.destroy();
+});
+
+test('profile reader checks the opened file identity and bounds a growing file', async () => {
+    const f = fixture({legacy: false});
+    const {view, requestId} = await beginDetailedProfile(f);
+    f.profileIO.openedInfo = {inode: '13'};
+    await f.profileIO.queries[0].reply();
+    assert.equal(f.profileIO.reads.length, 0);
+    assert.equal(f.profileIO.streams[0].closed, true);
+    f.fireTimer();
+    f.fireTimer();
+    await f.profileIO.queries[1].reply({size: 10});
+    assert.equal(f.profileIO.reads[0].count, 11);
+    await f.profileIO.reads[0].reply(new Uint8Array(100));
+    assert.equal(f.profileIO.streams[1].closed, true);
+    assert.equal(view.m.track.visible, false);
+    f.fireTimer();
+    f.fireTimer();
+    await f.profileIO.queries[2].reply();
+    await f.profileIO.reads[1].reply(progressReceipt(requestId));
+    assert.match(view.progress.text, /Bravo: Closing windows/);
+    f.switches.destroy();
+});
+
+test('disabling the HUD releases profile file monitors and pending reads but leaves accepted command running', async () => {
+    const f = fixture({legacy: false});
+    const {command, requestId} = await beginDetailedProfile(f);
+    await f.profileIO.queries[0].reply();
+    const read = f.profileIO.reads[0];
+    f.switches.destroy();
+    assert.equal(f.timers.size, 0);
+    assert.equal(read.cancellable.cancelled, true);
+    assert.equal(f.profileIO.monitors[0].cancelled, true);
+    assert.equal(command.cancellable, null);
+    await read.reply(progressReceipt(requestId));
+    assert.equal(f.profileIO.streams[0].closed, true);
+    command.reply(0, profileReceipt(PROFILE_TARGETS), '');
+    await settled();
+    assert.equal(f.requests.length, 2);
+});
+
+test('historical profile status never selects or claims a currently unverified profile', async () => {
+    const f = fixture({legacy: false});
+    const membership = {professional: ['alpha', 'bravo', 'charlie'], gaming: ['alpha', 'bravo']};
+    const history = {profileWorkspaces: membership, lastRequestedProfile: 'retired-profile',
+        lastVerifiedProfile: 'professional'};
+    const view = await openLifecycle(f, PROFILE_ROWS, {...history, currentProfile: null});
+    assert.match(view.message.text, /Last requested: retired-profile · Last verified apply: professional/);
+    assert.ok(view.m.profileControls.every(row => !row.current.visible));
+    assert.match(view.m.profileControls.find(row => row.id === null).button.accessible_name, /selected/);
+    f.switches._loadList();
+    await f.lifecycleReport(PROFILE_ROWS, {...history, currentProfile: null, busy: true});
+    assert.doesNotMatch(view.message.text, /Last requested/);
+    f.fireTimer();
+    await f.lifecycleReport(PROFILE_ROWS, {...history, lastRequestedProfile: 'gaming', currentProfile: 'gaming'});
+    assert.match(view.message.text, /Last verified apply: professional/);
+    assert.equal(view.m.profileControls.find(row => row.id === 'gaming').current.visible, true);
+    f.switches._loadList();
+    await f.lifecycleReport(PROFILE_ROWS, {...history, lastRequestedProfile: 'gaming', lastVerifiedProfile: 'gaming', currentProfile: 'gaming'});
+    assert.doesNotMatch(view.message.text, /Last requested/);
+});
 
 test('current backend profile is selected on first open, after Cancel and after an external change', async () => {
     const f = fixture({legacy: false});

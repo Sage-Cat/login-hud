@@ -55,7 +55,12 @@ needs a retry. Legacy Off can remove a workspace slot. An invalid lifecycle
 report disables Apply and displays the problem.
 
 Close during progress lets the accepted work run in the backend; the top-bar
-icon shows progress or problems. The dialog refreshes after completion and
+icon shows progress or problems. With a compatible backend, a profile
+transition shows the current workspace and operation phase, processed targets,
+verified, blocked and failed totals, and an approximate elapsed time anchored
+to actual backend updates. The estimate advances during long phases.
+Older backends show an activity label while the actual percentage is unknown.
+The dialog refreshes after completion and
 closes a successful lifecycle operation only after its receipt and a fresh idle
 report agree on the requested states, including every profile target. It reports
 incomplete operations and refreshes state before further changes after an

@@ -52,6 +52,8 @@ const LIFECYCLE_STATES = ['active', 'background', 'parked'];
 const LIFECYCLE_ID = /^[a-z][a-z0-9_-]{0,47}$/;
 const LIFECYCLE_OBSERVED = [...LIFECYCLE_STATES, 'partial', 'unknown'];
 const LIFECYCLE_PHASES = ['idle', 'parking', 'opening', 'prioritizing'];
+const PROFILE_PROGRESS_FILENAME = 'profile.json';
+const PROFILE_PROGRESS_MAX_BYTES = 2 * 1024 * 1024;
 
 function normalizeLifecycleList(value) {
     if (value?.version !== 1 || typeof value.enabled !== 'boolean' || typeof value.busy !== 'boolean' ||
@@ -118,8 +120,69 @@ function normalizeLifecycleList(value) {
             (profileWorkspaces && workspaces.some(row =>
                 profileWorkspaces.get(currentProfile).includes(row.id) !== (row.desired !== 'parked')))))
         throw new Error('Workspace State returned an invalid current desktop profile.');
+    const historicalProfile = id => typeof id === 'string' && LIFECYCLE_ID.test(id) ? id : null;
     return {enabled: value.enabled, busy: value.busy, compactWorkspaces: value.compact_workspaces === true,
-        profiles: [...profiles], profileWorkspaces, currentProfile, workspaces};
+        profiles: [...profiles], profileWorkspaces, currentProfile, workspaces,
+        profileProgress: value.profile_progress === 1,
+        lastRequestedProfile: historicalProfile(value.last_requested_profile),
+        lastVerifiedProfile: historicalProfile(value.last_verified_profile)};
+}
+
+function normalizeProfileProgress(value, requestId, profile, ids) {
+    const progress = value?.progress;
+    if (value?.version !== 1 || value.id !== profile || !progress ||
+        progress.version !== 1 || progress.request_id !== requestId ||
+        typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId) ||
+        typeof value.token !== 'string' || !/^[a-f0-9]{32}$/.test(value.token) ||
+        !value.targets || typeof value.targets !== 'object' || Array.isArray(value.targets) ||
+        Object.keys(value.targets).length !== ids.length ||
+        !ids.every(id => Object.hasOwn(value.targets, id) && LIFECYCLE_STATES.includes(value.targets[id])) ||
+        !value.outcomes || typeof value.outcomes !== 'object' || Array.isArray(value.outcomes))
+        return null;
+    const {workspace, phase, completed, total, current = null, count = null, elapsed_seconds: elapsed} = progress;
+    if ((workspace !== null && !ids.includes(workspace)) ||
+        typeof phase !== 'string' || !/^[a-z][a-z0-9-]{0,47}$/.test(phase) ||
+        !Number.isSafeInteger(completed) || total !== ids.length || total < 1 || completed < 0 || completed > total ||
+        !Number.isSafeInteger(elapsed) || elapsed < 0 ||
+        ((current !== null || count !== null) &&
+            (!Number.isSafeInteger(current) || !Number.isSafeInteger(count) || current < 0 || count < 0 || current > count)))
+        return null;
+    const outcomes = Object.entries(value.outcomes);
+    if (outcomes.length !== completed || outcomes.some(([id, receipt]) =>
+        !ids.includes(id) || !['verified', 'blocked', 'failed'].includes(receipt?.state) ||
+        receipt.desired !== value.targets[id]))
+        return null;
+    return {workspace, phase, completed, total, current, count, elapsed,
+        verified: outcomes.filter(([, receipt]) => receipt.state === 'verified').length,
+        blocked: outcomes.filter(([, receipt]) => receipt.state === 'blocked').length,
+        failed: outcomes.filter(([, receipt]) => receipt.state === 'failed').length};
+}
+
+function profileProgressText(progress, name, estimatedElapsed) {
+    const phases = {
+        planning: 'Checking profile plan',
+        'verifying-retained': 'Checking retained workspace',
+        'preparing-workspace': 'Preparing workspace',
+        checkpoint: 'Saving application state',
+        'closing-windows': 'Closing windows',
+        'stopping-processes': 'Stopping owned processes',
+        'stopping-external': 'Stopping external application',
+        'removing-slot': 'Removing workspace',
+        'inserting-slot': 'Creating workspace',
+        'restoring-applications': 'Restoring applications',
+        'placing-windows': 'Verifying window placement',
+        prioritizing: 'Updating resource priorities',
+        recovering: 'Recovering interrupted transition',
+        'verifying-workspace': 'Verifying workspace',
+        'verifying-profile': 'Verifying desktop profile',
+    };
+    const phase = Object.hasOwn(phases, progress.phase) ? phases[progress.phase] : 'Processing workspace';
+    const focus = name ? `${workspaceMessage(name)}: ${phase}` : phase;
+    const substeps = progress.count > 0 ? ` (${progress.current}/${progress.count})` : '';
+    const minutes = Math.floor(estimatedElapsed / 60);
+    const seconds = estimatedElapsed % 60;
+    const duration = minutes ? `${minutes}m ${seconds}s` : `${seconds}s`;
+    return `${focus}${substeps}\n${progress.completed}/${progress.total} processed · ${progress.verified} verified · ${progress.blocked} blocked · ${progress.failed} failed · ≈${duration} elapsed`;
 }
 
 function lifecycleStateLabel(state) {
@@ -219,12 +282,13 @@ function lifecycleProfileFailures(stdout, workspaces) {
     if (!receipts || Array.isArray(receipts) || typeof receipts !== 'object' ||
         Object.keys(receipts).length !== workspaces.length ||
         !workspaces.every(({id}) => Object.hasOwn(receipts, id) &&
-            ['verified', 'failed'].includes(receipts[id]?.state) && LIFECYCLE_STATES.includes(receipts[id]?.desired)))
+            ['verified', 'failed', 'blocked'].includes(receipts[id]?.state) && LIFECYCLE_STATES.includes(receipts[id]?.desired)))
         return '';
-    const failures = workspaces.filter(({id}) => receipts[id].state === 'failed');
+    const failures = workspaces.filter(({id}) => receipts[id].state !== 'verified');
     const details = failures.slice(0, 3).map(({id, name}) => {
         const detail = workspaceMessage(receipts[id].detail);
-        return `${workspaceMessage(name)}: ${detail || 'transition failed'}`;
+        const blocked = receipts[id].state === 'blocked';
+        return `${workspaceMessage(name)}: ${blocked ? 'Blocked. ' : ''}${detail || (blocked ? 'transition blocked' : 'transition failed')}`;
     });
     if (failures.length > details.length)
         details.push(`${failures.length - details.length} additional failed workspaces; review the updated list.`);
@@ -662,4 +726,5 @@ export {
     normalizeWorkspaceList, workspaceMessage, primaryWorkspace, defaultDesired, workspaceChanges,
     LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleChanges,
     validLifecycleSlots, planLifecycleChanges, verifyLifecycleSet, lifecycleProfileTargets, lifecycleProfileFailures,
+    PROFILE_PROGRESS_FILENAME, PROFILE_PROGRESS_MAX_BYTES, normalizeProfileProgress, profileProgressText,
 };

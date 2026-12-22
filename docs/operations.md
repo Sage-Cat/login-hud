@@ -99,6 +99,11 @@ If the state refresh fails, the last known profile remains visible with an
 error and disabled controls. Reopen Manage to refresh before selecting again.
 A transition waits for Overview to finish closing before submitting each step.
 Closing Manage during this wait cancels unsubmitted work.
+A compatible backend publishes the current profile phase and workspace,
+processed target count, verified, blocked and failed totals, and known substep
+counters. The progress bar shows the proportion of workspace targets
+processed. A completed bar still requires the final profile verification.
+Closing and reopening Manage during an accepted operation retains progress.
 A partial profile summary includes up to
 three failed workspace names and bounded backend details in Manage. A successful
 lifecycle operation closes the dialog only when its receipt and a refreshed idle list verify the
