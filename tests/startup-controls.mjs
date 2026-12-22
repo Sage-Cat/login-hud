@@ -324,6 +324,7 @@ test('closest profile tolerates at most three membership differences', () => {
     assert.equal(match(['a']), 'pair + -b');
     assert.equal(match(['a', 'b', 'd', 'e', 'f']), 'pair +def -');
     assert.equal(match(['c', 'd', 'e', 'f']), null);
+    assert.equal(match(['d']), null);
     assert.equal(match(['a', 'b'], null), null);
 });
 
