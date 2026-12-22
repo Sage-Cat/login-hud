@@ -18,8 +18,11 @@ after receiving a valid report for that login.
 
 ## Switch workspaces
 
-The left side of the top bar, after Activities, shows the name of the current
-GNOME workspace. Open it to see every workspace with its number and up to four
+The left side of the top bar, after Activities, shows the confirmed desktop
+profile when workspace lifecycle is enabled, including Custom workspaces for
+an idle custom selection. An updating or unavailable profile has its own
+label. In legacy mode it shows the current GNOME workspace. Open it to see
+every workspace with its number and up to four
 application icons. Select a row, press **1** to **9**, or scroll over the button
 to switch workspaces. This part uses
 only GNOME and works without Workspace State.

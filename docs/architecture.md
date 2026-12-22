@@ -35,7 +35,11 @@ shell execution.
 ## Workspace lifecycle presentation
 
 The workspace indicator uses GNOME's native read-only workspace inventory for
-navigation. Manage probes the lifecycle CLI through a cancellable asynchronous
+navigation. With a configured lifecycle it obtains the panel's current profile
+through a cancellable asynchronous list at startup and after coalesced changes
+to the configuration, profile or workspace state records. The validated list
+is authoritative; file notifications only request a refresh. Navigation does
+not invoke the CLI, and an idle profile requires no polling. Manage probes the lifecycle CLI through a cancellable asynchronous
 subprocess and validates its structured response. Each custom workspace row
 uses GNOME Shell's native slider with three discrete positions, accessible state
 labels and keyboard selection. Pending UI choices are keyed by stable workspace
