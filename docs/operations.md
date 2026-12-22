@@ -40,6 +40,8 @@ extension does not revive completed progress. Locking the screen also dismisses
 completed, non-failing startup; active work and failures are retained. A startup
 failure offers **Show full error log** and **Close**. Running startup offers
 **Abort restoration** and **Run in background**, and never grabs desktop input.
+While the HUD has keyboard focus, Escape does what a visible **Close** or **OK**
+does; it never aborts or hides running restoration.
 
 **Важливе** (Important) lists active blocker/critical incidents from the configured
 first-party inventory. Expand a row for safe diagnostic details. **Переглянуто**
