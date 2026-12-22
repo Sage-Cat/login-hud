@@ -128,6 +128,24 @@ function normalizeLifecycleList(value) {
         lastVerifiedProfile: historicalProfile(value.last_verified_profile)};
 }
 
+// The profile whose Active and Background members differ least from the
+// unparked workspaces. Presentation only: it never confirms a profile.
+function closestProfile(rows, profiles, profileWorkspaces) {
+    const unparked = rows.filter(row => row.desired !== 'parked').map(row => row.id);
+    let closest = null;
+    let distance = 4;
+    for (const id of profileWorkspaces ? profiles : []) {
+        const members = profileWorkspaces.get(id);
+        const added = unparked.filter(row => !members.includes(row));
+        const missing = members.filter(row => !unparked.includes(row));
+        if (added.length + missing.length < distance) {
+            closest = {id, added, missing};
+            distance = added.length + missing.length;
+        }
+    }
+    return closest;
+}
+
 function normalizeProfileProgress(value, requestId, profile, ids) {
     const progress = value?.progress;
     if (value?.version !== 1 || value.id !== profile || !progress ||
@@ -724,7 +742,7 @@ export {
     overallFraction, normalizeAlerts, safeGcName, gcTimestamp,
     normalizeGcProfiles, gcProfilePresentation, gcEventTime, hudBounds,
     normalizeWorkspaceList, workspaceMessage, primaryWorkspace, defaultDesired, workspaceChanges,
-    LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleChanges,
+    LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleChanges, closestProfile,
     validLifecycleSlots, planLifecycleChanges, verifyLifecycleSet, lifecycleProfileTargets, lifecycleProfileFailures,
     PROFILE_PROGRESS_FILENAME, PROFILE_PROGRESS_MAX_BYTES, normalizeProfileProgress, profileProgressText,
 };

@@ -24,7 +24,7 @@ import {
     normaliseStatus, normalizeAlerts, normalizeGcProfiles,
     startupRestorationTerminal, sameOperationContext,
     normalizeWorkspaceList, workspaceMessage, primaryWorkspace, defaultDesired, workspaceChanges,
-    LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleChanges,
+    LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleChanges, closestProfile,
     validLifecycleSlots, planLifecycleChanges, verifyLifecycleSet, lifecycleProfileTargets, lifecycleProfileFailures,
     PROFILE_PROGRESS_FILENAME, PROFILE_PROGRESS_MAX_BYTES, normalizeProfileProgress, profileProgressText,
 } from './reports.js';
@@ -1158,6 +1158,7 @@ class WorkspaceSwitchMenu {
         let base;
         if (this._mode === 'lifecycle' || (this._mode === null && this._panelProfileConfigured)) {
             let label;
+            let closest = '';
             if (busy || this._verification)
                 label = 'Updating profile…';
             else if (this._listError)
@@ -1167,13 +1168,27 @@ class WorkspaceSwitchMenu {
             else if (this._listPending)
                 label = 'Checking profile…';
             else if (this._hasCurrentProfile && this._rowsData.length && this._rowsData.every(row =>
-                row.phase === 'idle' && LIFECYCLE_STATES.includes(row.desired) && row.desired === row.observed))
+                row.phase === 'idle' && LIFECYCLE_STATES.includes(row.desired) && row.desired === row.observed)) {
                 label = 'Custom workspaces';
-            else
+                const match = closestProfile(this._rowsData, this._profiles, this._profileWorkspaces);
+                if (match) {
+                    const title = this._profileTitle(match.id);
+                    const names = ids => ids.map(id => this._rowsData.find(row => row.id === id).name);
+                    const added = names(match.added);
+                    const missing = names(match.missing);
+                    // A bare profile name would read as confirmed, so an exact member
+                    // match with other priorities keeps the custom label.
+                    if (added.length || missing.length)
+                        label = [title, ...added.map(name => `+ ${name}`), ...missing.map(name => `− ${name}`)].join(' ');
+                    closest = [added.length && `additional: ${added.join(', ')}`,
+                        missing.length && `missing: ${missing.join(', ')}`].filter(Boolean).join('; ');
+                    closest = `Custom workspaces, closest desktop profile ${title}, ${closest || 'same workspaces'}`;
+                }
+            } else
                 label = 'Profile unconfirmed';
             this._label.text = label;
             base = this._currentProfile && !busy && !this._verification && !this._listError ?
-                `Desktop profile ${label}` : label;
+                `Desktop profile ${label}` : closest || label;
         } else {
             this._label.text = this._currentName();
             base = this._label.text ? `Workspace ${this._label.text}` : 'Workspaces';
