@@ -128,8 +128,8 @@ function normalizeLifecycleList(value) {
         lastVerifiedProfile: historicalProfile(value.last_verified_profile)};
 }
 
-// The profile whose Active and Background members differ least from the
-// unparked workspaces. Presentation only: it never confirms a profile.
+// Of the profiles sharing an unparked workspace, the one whose Active and
+// Background members differ least. Presentation only: it never confirms one.
 function closestProfile(rows, profiles, profileWorkspaces) {
     const unparked = rows.filter(row => row.desired !== 'parked').map(row => row.id);
     let closest = null;
@@ -138,7 +138,7 @@ function closestProfile(rows, profiles, profileWorkspaces) {
         const members = profileWorkspaces.get(id);
         const added = unparked.filter(row => !members.includes(row));
         const missing = members.filter(row => !unparked.includes(row));
-        if (added.length + missing.length < distance) {
+        if (missing.length < members.length && added.length + missing.length < distance) {
             closest = {id, added, missing};
             distance = added.length + missing.length;
         }
