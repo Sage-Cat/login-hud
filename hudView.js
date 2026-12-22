@@ -118,6 +118,17 @@ class LoginHud extends St.Widget {
         this._panel.add_child(this._tabs);
         this._panel.add_child(this._rowsScroll);
         this._panel.add_child(this._actions);
+        // Keys reach this nonmodal panel only while focus is inside it.
+        this._panel.connect('key-press-event', (_actor, event) => this._onPanelKey(event));
+    }
+
+    _onPanelKey(event) {
+        // Escape does what the visible Close or OK button does, and nothing else.
+        if (event.get_key_symbol() !== Clutter.KEY_Escape ||
+            !this._actions.get_children().some(actor => actor._loginHudAction === 'close'))
+            return Clutter.EVENT_PROPAGATE;
+        this._onCloseRequested?.();
+        return Clutter.EVENT_STOP;
     }
 
     setCallbacks(onCloseRequested, onOpenLogRequested, onAlertAckRequested = null,
@@ -604,7 +615,9 @@ class LoginHud extends St.Widget {
         const replacement = available.find(actor => actor._loginHudAction === focusedKey) ??
             (focusedKey === 'startup-abort'
                 ? available.find(actor => actor._loginHudAction === 'startup-background') : null);
-        replacement?.grab_key_focus();
+        // A finished restoration replaces every running control; keep the focus,
+        // and with it Escape, inside the panel.
+        (replacement ?? (available.includes(this._primaryAction) ? this._primaryAction : null))?.grab_key_focus();
     }
 
     _rebuildActions(status) {
