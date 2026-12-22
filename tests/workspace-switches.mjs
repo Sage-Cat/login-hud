@@ -69,7 +69,7 @@ class NativeSlider extends Actor {
 }
 
 function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = true, spawnError = false,
-    monitorUnavailable = false} = {}) {
+    monitorUnavailable = false, panelProfile = false} = {}) {
     const requests = [];
     const probes = [];
     const timers = new Map();
@@ -237,6 +237,7 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
             File: {new_for_path(path) {
                 profileIO.paths.push(path);
                 return {
+                    query_exists: () => panelProfile,
                     get_child(name) {
                         profileIO.paths.push(name);
                         return profileFile;
@@ -245,6 +246,7 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
                         if (monitorUnavailable)
                             throw new Error('Monitor unavailable');
                         const monitor = new Actor();
+                        monitor.path = path;
                         monitor.cancel = () => { monitor.cancelled = true; };
                         profileIO.monitors.push(monitor);
                         return monitor;
@@ -292,6 +294,7 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
             },
             get_home_dir: () => '/synthetic/home',
             get_user_data_dir: () => '/synthetic/data',
+            get_user_config_dir: () => '/synthetic/config',
             uuid_string_random: () => '12345678-1234-1234-1234-123456789abc',
             build_filenamev: parts => parts.join('/'),
             timeout_add(_priority, _milliseconds, callback) {
@@ -971,6 +974,98 @@ const receipt = (id, desired, extra = {}) => JSON.stringify({id, desired, observ
 const profileReceipt = targets => JSON.stringify(Object.fromEntries(Object.entries(targets).map(([id, desired]) =>
     [id, {state: 'verified', desired}])));
 const choose = (view, row, state) => view.rows[row].buttons.find(choice => choice.target === state).button.emit('clicked');
+
+test('configured lifecycle startup shows the backend profile and retains native workspace navigation', async () => {
+    const f = fixture({legacy: false, panelProfile: true});
+    const rows = [lifecycleRow('alpha', 'ALPHA'), lifecycleRow('bravo', 'BRAVO'),
+        lifecycleRow('charlie', 'Charlie', 'parked')];
+    const profiles = ['alpha-bravo', 'professional', 'alpha'];
+    const profileWorkspaces = {'alpha-bravo': ['alpha', 'bravo'], professional: ['alpha', 'bravo'], alpha: ['alpha']};
+    assert.equal(f.label, 'Checking profile…');
+    assert.equal(f.requests.length, 1);
+    await f.lifecycleReport(rows, {profiles, profileWorkspaces, currentProfile: 'alpha-bravo'});
+    assert.equal(f.label, 'ALPHA & BRAVO');
+    assert.equal(f.button.accessible_name, 'Desktop profile ALPHA & BRAVO');
+    f.gnome.active = 1;
+    f.manager.emit('active-workspace-changed');
+    f.button.menu.setOpen(true);
+    assert.equal(f.label, 'ALPHA & BRAVO');
+    assert.deepEqual(f.names, ['Alpha', 'Bravo', 'Charlie']);
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.timers.size, 0, 'idle name and navigation need no polling');
+
+    const named = name => ({get_basename: () => name});
+    const monitor = f.profileIO.monitors.find(item => item.path.endsWith('/lifecycle/bravo'));
+    monitor.emit('changed', named('.state.json.tmp'), named('state.json'));
+    monitor.emit('changed', named('state.json'), null);
+    assert.equal(f.timers.size, 1, 'atomic state writes are coalesced');
+    f.fireTimer();
+    await f.lifecycleReport(rows, {profiles, profileWorkspaces, currentProfile: null, busy: true});
+    assert.equal(f.label, 'Updating profile…');
+    f.fireTimer();
+    await f.lifecycleReport(rows, {profiles, profileWorkspaces, currentProfile: 'professional'});
+    assert.equal(f.label, 'Professional');
+    assert.equal(f.timers.size, 0);
+
+    const configMonitor = f.profileIO.monitors.find(item => item.path.endsWith('/config/workspace-state'));
+    configMonitor.emit('changed', named('lifecycle.toml'), null);
+    f.fireTimer();
+    await f.lifecycleReport(rows, {profiles, profileWorkspaces, currentProfile: null});
+    assert.equal(f.label, 'Custom workspaces');
+    const profileMonitor = f.profileIO.monitors.find(item => item.path.endsWith('/workspace-state/lifecycle'));
+    profileMonitor.emit('changed', named('profile.json'), null);
+    f.fireTimer();
+    await f.lifecycleReport(rows, {profiles, profileWorkspaces, currentProfile: 'alpha-bravo'});
+    assert.equal(f.label, 'ALPHA & BRAVO');
+    monitor.emit('changed', named('state.json'), null);
+    f.fireTimer();
+    f.requests.at(-1).fail();
+    await settled();
+    assert.equal(f.label, 'Profile unavailable');
+    for (const watcher of f.profileIO.monitors.filter(item => !item.cancelled))
+        assert.equal(watcher.handlerCount, 1);
+    f.switches.destroy();
+    assert.ok(f.profileIO.monitors.every(item => item.cancelled && item.handlerCount === 0));
+    assert.equal(f.timers.size, 0);
+});
+
+test('unsettled or older lifecycle reports cannot claim a custom or named profile', async () => {
+    const f = fixture({legacy: false, panelProfile: true});
+    await f.lifecycleReport(LIFECYCLE_SAMPLE, {currentProfile: null});
+    assert.equal(f.label, 'Profile unconfirmed');
+    f.switches._loadList();
+    await f.lifecycleReport(LIFECYCLE_SAMPLE.map(row => lifecycleRow(row.id, row.name, row.desired)));
+    assert.equal(f.label, 'Profile unconfirmed');
+    f.switches.destroy();
+});
+
+test('passive checkpoint changes do not rebuild an open Manage view and refresh after closing', async () => {
+    const f = fixture({legacy: false, panelProfile: true});
+    const rows = LIFECYCLE_SAMPLE.map(row => lifecycleRow(row.id, row.name, row.desired));
+    await f.lifecycleReport(rows, {currentProfile: 'professional'});
+    const view = await openLifecycle(f, rows, {currentProfile: 'professional'});
+    view.m.profileControls.find(item => item.id === null).button.emit('clicked');
+    const monitor = f.profileIO.monitors.find(item => item.path.endsWith('/lifecycle/alpha'));
+    const stateFile = {get_basename: () => 'state.json'};
+    const slider = view.rows[0].slider;
+    slider._dragging = true;
+    const requests = f.requests.length;
+    monitor.emit('changed', stateFile, null);
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.requests.length, requests);
+    assert.equal(slider._dragging, true);
+    view.close.action();
+    assert.equal(f.timers.size, 1);
+    f.fireTimer();
+    monitor.emit('changed', stateFile, null);
+    await f.lifecycleReport(rows, {currentProfile: null});
+    assert.equal(f.timers.size, 1, 'a change during an in-flight read requires another observation');
+    f.fireTimer();
+    await f.lifecycleReport(rows, {currentProfile: 'gaming'});
+    assert.equal(f.label, 'Gaming');
+    assert.equal(f.timers.size, 0);
+    f.switches.destroy();
+});
 
 test('native workspace sliders expose exactly three stops and synchronized clickable labels', async () => {
     const f = fixture({legacy: false});
@@ -1748,7 +1843,7 @@ test('profile progress is correlated, follows atomic replacements, and survives 
     const f = fixture({legacy: false});
     const {view, command, requestId} = await beginDetailedProfile(f);
     const {queries, reads, monitors, paths} = f.profileIO;
-    assert.deepEqual(paths, ['/synthetic/data/workspace-state/lifecycle', 'profile.json']);
+    assert.deepEqual(paths.slice(-2), ['/synthetic/data/workspace-state/lifecycle', 'profile.json']);
     assert.equal(view.m.track.visible, false);
     assert.equal(view.fill.scale_x, 0);
     await queries[0].reply();
