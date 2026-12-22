@@ -197,9 +197,10 @@ The optional `current_profile` field identifies the current named profile (a
 string from `profiles`) when all workspace states match its targets and have
 been verified idle. A null value means no profile is confirmed. When it is null
 and every row is idle and verified, the panel compares the Active and Background
-rows with `profile_workspaces` and, within three differences, names the closest
-profile with each additional (`+`) and missing (`−`) workspace. Equal members
-with other priorities stay `Custom workspaces`, with the closest profile in the
+rows with `profile_workspaces` and, among profiles sharing at least one of those
+rows and within three differences, names the closest profile with each
+additional (`+`) and missing (`−`) workspace. Equal members with other
+priorities stay `Custom workspaces`, with the closest profile in the
 accessible name. This is presentation only.
 
 Older backends may omit `current_profile`. The UI then retains only a locally
