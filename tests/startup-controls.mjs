@@ -309,6 +309,46 @@ test('status action rebuild preserves keyboard focus and moves pending abort foc
 });
 
 
+test('Escape does what the visible close action does and keeps focus after completion', () => {
+    let focus = null; let closed = 0;
+    const children = [];
+    class Actor {
+        constructor(props) { Object.assign(this, props); }
+        connect(_signal, callback) { this.click = callback; }
+        grab_key_focus() { focus = this; }
+        contains(actor) { return this.child === actor; }
+    }
+    const Clutter = {KEY_Escape: 65307, KEY_Return: 65293, EVENT_STOP: true, EVENT_PROPAGATE: false};
+    const {LoginHud} = runInNewContext(source + '\n;({LoginHud});', {
+        GObject: {registerClass: cls => cls}, St: {Widget: class {}, Button: Actor, Label: Actor},
+        Extension: class {}, Clutter,
+    });
+    const hud = Object.assign(Object.create(LoginHud.prototype), {
+        _actions: {
+            get_stage: () => ({get_key_focus: () => focus}), get_children: () => children,
+            destroy_all_children() { children.length = 0; },
+            add_child(actor) { children.push(actor); },
+        },
+        _onCloseRequested: () => closed++,
+        scheduleProgressFill() {},
+    });
+    const key = symbol => hud._onPanelKey({get_key_symbol: () => symbol});
+    const status = startupFixture().status;
+    hud._renderActions(status);
+    focus = children.find(actor => actor._loginHudAction === 'startup-background');
+    // A running restoration has no close action: Escape never hides or aborts it.
+    assert.equal(key(Clutter.KEY_Escape), Clutter.EVENT_PROPAGATE);
+    hud._renderActions({...status, operationState: 'completed', overallState: 'ready'});
+    assert.equal(focus._loginHudAction, 'close');
+    assert.equal(key(Clutter.KEY_Return), Clutter.EVENT_PROPAGATE);
+    assert.equal(closed, 0);
+    assert.equal(key(Clutter.KEY_Escape), Clutter.EVENT_STOP);
+    assert.equal(closed, 1);
+    hud._renderActions({...status, operationState: 'failed', overallState: 'failed', stages: [{state: 'failed'}]});
+    assert.equal(key(Clutter.KEY_Escape), Clutter.EVENT_STOP);
+    assert.equal(closed, 2);
+});
+
 test('closest profile tolerates at most three membership differences', () => {
     const closestProfile = runInNewContext(source + '\n;closestProfile;',
         {GObject: {registerClass: cls => cls}, St: {Widget: class {}}, Extension: class {}});
