@@ -309,6 +309,98 @@ test('status action rebuild preserves keyboard focus and moves pending abort foc
 });
 
 
+test('closest profile tolerates at most three membership differences', () => {
+    const closestProfile = runInNewContext(source + '\n;closestProfile;',
+        {GObject: {registerClass: cls => cls}, St: {Widget: class {}}, Extension: class {}});
+    const rows = unparked => ['a', 'b', 'c', 'd', 'e', 'f'].map(id =>
+        ({id, desired: unparked.includes(id) ? 'active' : 'parked'}));
+    const members = new Map([['pair', ['a', 'b']], ['trio', ['a', 'b', 'c']]]);
+    const match = (unparked, membership = members) => {
+        const found = closestProfile(rows(unparked), ['pair', 'trio'], membership);
+        return found && `${found.id} +${found.added.join('')} -${found.missing.join('')}`;
+    };
+    assert.equal(match(['a', 'b', 'c']), 'trio + -');
+    assert.equal(match(['a', 'b', 'd']), 'pair +d -');
+    assert.equal(match(['a']), 'pair + -b');
+    assert.equal(match(['a', 'b', 'd', 'e', 'f']), 'pair +def -');
+    assert.equal(match(['c', 'd', 'e', 'f']), null);
+    assert.equal(match(['a', 'b'], null), null);
+});
+
+test('panel names the closest profile and its difference only for an unconfirmed settled set', () => {
+    const {WorkspaceSwitchMenu} = runInNewContext(source + '\n;({WorkspaceSwitchMenu});',
+        {GObject: {registerClass: cls => cls}, St: {Widget: class {}}, Extension: class {}});
+    const row = (id, name, desired = 'active') => ({id, name, desired, observed: desired, phase: 'idle'});
+    const panel = Object.assign(Object.create(WorkspaceSwitchMenu.prototype), {
+        _button: {}, _label: {}, _icon: {}, _mode: 'lifecycle',
+        _hasCurrentProfile: true, _currentProfile: null, _profiles: ['alpha-bravo'],
+        _profileWorkspaces: new Map([['alpha-bravo', ['alpha', 'bravo']]]),
+        _rowsData: [row('alpha', 'Alpha'), row('bravo', 'Bravo'), row('charlie', 'Charlie', 'background')]});
+    panel._syncStatus();
+    assert.equal(panel._label.text, 'Alpha & Bravo + Charlie');
+    assert.equal(panel._button.accessible_name,
+        'Custom workspaces, closest desktop profile Alpha & Bravo, additional: Charlie');
+    panel._rowsData = [row('alpha', 'Alpha'), row('bravo', 'Bravo', 'parked'), row('charlie', 'Charlie', 'parked')];
+    panel._syncStatus();
+    assert.equal(panel._label.text, 'Alpha & Bravo − Bravo');
+    panel._rowsData[0].phase = 'opening';
+    panel._syncStatus();
+    assert.equal(panel._label.text, 'Profile unconfirmed');
+    panel._currentProfile = 'alpha-bravo';
+    panel._syncStatus();
+    assert.equal(panel._label.text, 'Alpha & Bravo');
+});
+
+// The document shape Workspace State publishes for `wsctl lifecycle login`.
+function lifecycleStartupDocument(changes = {}) {
+    const operationId = 'a'.repeat(32);
+    return {schema_version: 1, mode: 'startup', session_id: 'session', show_startup_hud: true,
+        started_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:05Z',
+        operation_id: operationId, operation_state: 'running', cancelled: false,
+        operation_context: {boot_id: 'boot', login_generation: 'session', operation_id: operationId,
+            mode: 'startup', attempt: 1, deadline: 1000},
+        overall_state: 'running', overall_message: 'Restoring workspaces',
+        error_log_path: '/tmp/synthetic-lifecycle.log',
+        stages: [{id: 'research', label: 'Research', state: 'running', message: 'Restoring',
+            current: 1, total: 3}], ...changes};
+}
+
+test('lifecycle login documents show controls, then report a stopped restoration', () => {
+    class Actor {
+        constructor(props) { Object.assign(this, props); }
+        connect() {}
+    }
+    const {LoginHud} = runInNewContext(source + '\n;({LoginHud});', {
+        GObject: {registerClass: cls => cls}, St: {Widget: class {}, Button: Actor, Label: Actor},
+        Extension: class {},
+    });
+    const children = [];
+    const hud = Object.assign(Object.create(LoginHud.prototype), {
+        _kicker: {}, _title: {}, _overall: {}, _overallProgressLabel: {},
+        _actions: {destroy_all_children() { children.length = 0; }, add_child(child) { children.push(child); }},
+        scheduleProgressFill() {}, _renderTabs() {}, _renderContent() {},
+        _refreshElapsed() {}, _renderNotice() {},
+    });
+    const f = startupFixture();
+    let raw = lifecycleStartupDocument();
+    Object.assign(f.extension, {_loadSerial: 0, _lastGoodStatus: null,
+        _startupDismissalMatches: () => false, _startupPresentationIsStale: () => false,
+        _loadAlerts() {}, _loadGcProfiles() {}, _installHudChrome() {}, _clearStatus() {},
+        _statusFile: {load_contents_async(_cancel, callback) { callback(this, {}); },
+            load_contents_finish() { return [true, new TextEncoder().encode(JSON.stringify(raw))]; }},
+    });
+    Object.assign(f.extension._hud, {visible: false, setStatus: status => hud.setStatus(status)});
+    f.extension._loadStatus();
+    assert.equal(f.extension._hud.visible, true);
+    assert.deepEqual(children.map(child => child.label), ['Abort restoration', 'Run in background']);
+    raw = lifecycleStartupDocument({operation_state: 'cancelled', cancelled: true, overall_state: 'degraded',
+        stages: [{id: 'research', label: 'Research', state: 'degraded',
+            message: 'Stopped by user; partial restored state preserved'}]});
+    f.extension._loadStatus();
+    assert.equal(hud._title.text, 'Restoration stopped');
+    assert.ok(children.every(child => !['Abort restoration', 'Run in background'].includes(child.label)));
+});
+
 function actionReuseFixture() {
     let focus = null; let destroyed = 0;
     const children = []; const callbacks = [];
