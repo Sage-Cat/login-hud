@@ -15,7 +15,7 @@ status update.
 
 | File | Writer and purpose |
 | --- | --- |
-| `login-hud-status.json` | Coordinator: current startup stages and operation evidence. |
+| `login-hud-status.json` | Coordinator, including `wsctl lifecycle login`: current startup stages and operation evidence. |
 | `alerts.json` | Incident collector: first-party source coverage and active important incidents. |
 | `startup-hud-dismissed.json` | HUD: dismissal bound to session and startup time; `background` keeps restoration running. |
 | `startup-abort.json` | HUD: request to stop the exact current startup restoration. |
@@ -76,6 +76,18 @@ count as complete for the overview; this visual fraction is not authorization.
 Stages sharing `group_id` form one job named by `group_label`, with averaged
 progress and merged activity. The HUD accepts at most 64 stages and the last 32
 events per stage. Event fields are `at`, `state`, and `message`.
+
+## Lifecycle login producer
+
+With the workspace lifecycle enabled, `wsctl lifecycle login` publishes this
+document through Workspace State's `lifecycle_hud` module. It writes startup
+documents with `show_startup_hud: true` and one stage per workspace that is not
+parked, counting verified entries in `current`/`total` and naming failures in
+`message`. It creates the document after taking the operation lock. Abort takes
+effect between restoration steps: the report ends with `operation_state:
+"cancelled"`, `cancelled: true`, a degraded overall state and degraded
+unfinished stages. A report still `running` when the service stops is finalized
+as `failed`.
 
 ## Operation identity
 
@@ -183,9 +195,16 @@ behavior, as do reports with `compact_workspaces: false`.
 
 The optional `current_profile` field identifies the current named profile (a
 string from `profiles`) when all workspace states match its targets and have
-been verified idle. A null value means no profile is confirmed. Older backends
-may omit it. The UI then retains only a locally verified receipt for the
-current Shell session, while state and any supplied membership still agree.
+been verified idle. A null value means no profile is confirmed. When it is null
+and every row is idle and verified, the panel compares the Active and Background
+rows with `profile_workspaces` and, within three differences, names the closest
+profile with each additional (`+`) and missing (`−`) workspace. Equal members
+with other priorities stay `Custom workspaces`, with the closest profile in the
+accessible name. This is presentation only.
+
+Older backends may omit `current_profile`. The UI then retains only a locally
+verified receipt for the current Shell session, while state and any supplied
+membership still agree.
 
 Optional historical `last_requested_profile` and `last_verified_profile`
 identify the last requested profile and the last fully verified apply, or
