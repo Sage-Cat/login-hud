@@ -879,6 +879,10 @@ class WorkspaceSwitchMenu {
         this._summary = '';
         this._lastError = '';
         this._listError = '';
+        this._panelProfileConfigured = false;
+        this._panelProfileWatches = new Map();
+        this._panelRefreshId = 0;
+        this._panelRefreshDirty = false;
 
         this._button = new PanelMenu.Button(0, 'Workspaces');
         const box = new St.BoxLayout({style_class: 'workspace-indicator-box'});
@@ -901,6 +905,9 @@ class WorkspaceSwitchMenu {
             if (open) {
                 this._syncLabel();
                 this._renderMenu();
+                const newlyConfigured = !this._panelProfileConfigured && this._syncPanelProfileWatches();
+                if (this._panelProfileConfigured && (newlyConfigured || this._panelWatchIncomplete || this._listError))
+                    this._queuePanelRefresh();
             }
             this._watchWindows();
         });
@@ -916,6 +923,8 @@ class WorkspaceSwitchMenu {
         this._syncLabel();
         // Left of the top bar, right after Activities.
         Main.panel.addToStatusArea('workspace-switches', this._button, 1, 'left');
+        if (this._syncPanelProfileWatches())
+            this._loadList();
     }
 
     setVisible(visible) {
@@ -926,6 +935,12 @@ class WorkspaceSwitchMenu {
 
     destroy() {
         this._clearPoll();
+        this._clearPanelRefresh();
+        for (const watch of this._panelProfileWatches.values()) {
+            watch.monitor.disconnect(watch.signal);
+            watch.monitor.cancel();
+        }
+        this._panelProfileWatches.clear();
         this._stopProfileWatch(this._job);
         this._clearLockWait();
         this._cancelOverviewWait?.();
@@ -1122,8 +1137,16 @@ class WorkspaceSwitchMenu {
     _syncLabel() {
         if (!this._button)
             return;
-        this._label.text = this._currentName();
         this._syncStatus();
+    }
+
+    _profileTitle(id) {
+        const names = new Map(this._rowsData.map(row => [row.id, row.name]));
+        if (names.has(id))
+            return names.get(id);
+        const parts = id.split(/[-_]+/u).filter(Boolean);
+        const separator = parts.every(part => names.has(part)) ? ' & ' : ' ';
+        return parts.map(part => names.get(part) ?? part[0].toUpperCase() + part.slice(1)).join(separator);
     }
 
     _syncStatus() {
@@ -1132,6 +1155,29 @@ class WorkspaceSwitchMenu {
         const checkingProfile = this._verification?.progress;
         const busy = Boolean(this._job || this._backendBusy || checkingProfile);
         const error = !busy && Boolean(this._lastError || this._listError);
+        let base;
+        if (this._mode === 'lifecycle' || (this._mode === null && this._panelProfileConfigured)) {
+            let label;
+            if (busy || this._verification)
+                label = 'Updating profile…';
+            else if (this._listError)
+                label = 'Profile unavailable';
+            else if (this._currentProfile)
+                label = this._profileTitle(this._currentProfile);
+            else if (this._listPending)
+                label = 'Checking profile…';
+            else if (this._hasCurrentProfile && this._rowsData.length && this._rowsData.every(row =>
+                row.phase === 'idle' && LIFECYCLE_STATES.includes(row.desired) && row.desired === row.observed))
+                label = 'Custom workspaces';
+            else
+                label = 'Profile unconfirmed';
+            this._label.text = label;
+            base = this._currentProfile && !busy && !this._verification && !this._listError ?
+                `Desktop profile ${label}` : label;
+        } else {
+            this._label.text = this._currentName();
+            base = this._label.text ? `Workspace ${this._label.text}` : 'Workspaces';
+        }
         // The icon marks only a running transition or a failure; otherwise the name stands alone.
         this._icon.visible = busy || error;
         this._icon.icon_name = busy ? 'content-loading-symbolic' : 'dialog-warning-symbolic';
@@ -1139,12 +1185,82 @@ class WorkspaceSwitchMenu {
             checkingProfile ? 'Checking the final desktop profile…' :
                 this._backendBusy ? 'A workspace transition is in progress…' :
                 (this._lastError || this._listError);
-        const name = this._label.text;
-        const base = name ? `Workspace ${name}` : 'Workspaces';
         this._button.accessible_name = message ? `${base} — ${message}` : base;
     }
 
     // wsctl
+
+    // Observe atomic state and configuration replacements, then use an
+    // authoritative asynchronous list to update the panel. Navigating between
+    // native workspaces does not query the backend.
+    _syncPanelProfileWatches() {
+        const configDirectory = GLib.build_filenamev([GLib.get_user_config_dir(), 'workspace-state']);
+        const stateDirectory = GLib.build_filenamev([GLib.get_user_data_dir(), 'workspace-state', 'lifecycle']);
+        const file = path => Gio.File.new_for_path(path);
+        if (!this._panelProfileConfigured && !file(`${configDirectory}/lifecycle.toml`).query_exists(null) &&
+            !file(stateDirectory).query_exists(null))
+            return false;
+        this._panelProfileConfigured = true;
+        const sources = new Map([
+            [configDirectory, name => name === 'lifecycle.toml'],
+            [stateDirectory, name => name === PROFILE_PROGRESS_FILENAME || name === 'profile-last-verified.json' ||
+                this._rowsData.some(row => row.id === name)],
+        ]);
+        if (this._mode === 'lifecycle') {
+            for (const row of this._rowsData)
+                sources.set(`${stateDirectory}/${row.id}`, name => name === 'state.json');
+        }
+        for (const [path, watch] of this._panelProfileWatches) {
+            if (!sources.has(path)) {
+                watch.monitor.disconnect(watch.signal);
+                watch.monitor.cancel();
+                this._panelProfileWatches.delete(path);
+            }
+        }
+        this._panelWatchIncomplete = false;
+        for (const [path, matches] of sources) {
+            if (this._panelProfileWatches.has(path))
+                continue;
+            try {
+                const monitor = file(path).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, null);
+                const signal = monitor.connect('changed', (_monitor, first, second) => {
+                    if (matches(first?.get_basename()) || matches(second?.get_basename()))
+                        this._queuePanelRefresh();
+                });
+                this._panelProfileWatches.set(path, {monitor, signal});
+            } catch {
+                // A missing or unsupported monitor can be recovered when the
+                // workspace menu is next opened.
+                this._panelWatchIncomplete = true;
+            }
+        }
+        return true;
+    }
+
+    _clearPanelRefresh() {
+        if (this._panelRefreshId)
+            GLib.Source.remove(this._panelRefreshId);
+        this._panelRefreshId = 0;
+        this._panelRefreshDirty = false;
+    }
+
+    _queuePanelRefresh() {
+        // Accepted local operations and bounded busy polling already refresh
+        // the list. Coalesce other bursts, including checkpoint publications.
+        if (!this._button || this._job || this._backendBusy)
+            return;
+        this._panelRefreshDirty = true;
+        // Keep an open editor's choices, focus and slider drag intact. Its
+        // own open/apply path reads the backend; refresh passive state after
+        // closing the dialog.
+        if (this._manage?.open || this._listPending || this._panelRefreshId)
+            return;
+        this._panelRefreshId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+            this._panelRefreshId = 0;
+            this._loadList();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
 
     _clearPoll() {
         if (this._pollId)
@@ -1452,6 +1568,7 @@ class WorkspaceSwitchMenu {
         if (!this._button || this._listPending || this._job)
             return;
         this._clearPoll();
+        this._clearPanelRefresh();
         const request = this._listRequest = new Gio.Cancellable();
         const verification = this._verification;
         this._listPending = true;
@@ -1550,10 +1667,13 @@ class WorkspaceSwitchMenu {
         }
         this._listRequest = null;
         this._listPending = false;
+        this._syncPanelProfileWatches();
         this._renderManageRows();
         this._finishVerification(verification, success);
         this._syncAll();
         this._pollWhileBusy();
+        if (this._panelRefreshDirty)
+            this._queuePanelRefresh();
     }
 
     _planChanges() {
@@ -1870,14 +1990,20 @@ class WorkspaceSwitchMenu {
                     this._cancelOverviewWait?.();
                 }
                 this._cancelSliderDrags();
+                if (this._panelRefreshDirty)
+                    this._queuePanelRefresh();
             }
         });
         dialog.connect('destroy', () => {
             if (this._manage !== manage)
                 return;
             this._manage = null;
-            this._cancelList();
-            this._clearPoll();
+            if (!this._panelProfileConfigured) {
+                this._cancelList();
+                this._clearPoll();
+            } else if (this._panelRefreshDirty) {
+                this._queuePanelRefresh();
+            }
             if (this._job) {
                 this._job.cancelled = true;
                 this._clearLockWait();
