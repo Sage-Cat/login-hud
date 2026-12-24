@@ -923,6 +923,10 @@ class WorkspaceSwitchMenu {
         this._syncLabel();
         // Left of the top bar, right after Activities.
         Main.panel.addToStatusArea('workspace-switches', this._button, 1, 'left');
+        this._placeAfterActivities();
+        // GNOME re-adds Activities after the existing items whenever the
+        // session mode changes, for example on unlock.
+        this._track(Main.sessionMode, 'updated', () => this._placeAfterActivities());
         if (this._syncPanelProfileWatches())
             this._loadList();
     }
@@ -976,6 +980,19 @@ class WorkspaceSwitchMenu {
 
     _track(object, signal, callback) {
         this._signals.push([object, object.connect(signal, callback)]);
+    }
+
+    _placeAfterActivities() {
+        const container = this._button?.container;
+        const box = container?.get_parent();
+        const activities = Main.panel.statusArea?.activities?.container;
+        if (!box || activities?.get_parent() !== box)
+            return;
+        const children = box.get_children();
+        const at = children.indexOf(activities);
+        const current = children.indexOf(container);
+        if (current !== at + 1)
+            box.set_child_at_index(container, current < at ? at : at + 1);
     }
 
     // GNOME workspaces and the panel menu
