@@ -1270,6 +1270,20 @@ test('enabled lifecycle rows show only workspace names and explicit state choice
     assert.deepEqual(f.gnome.names, ['Alpha', 'Bravo', 'Charlie']);
 });
 
+test('a failed lifecycle step reports the final wsctl error, not provider progress', async () => {
+    const f = fixture({legacy: false});
+    const v = await openLifecycle(f);
+    choose(v, 0, 'parked');
+    v.apply.action();
+    assert.deepEqual(f.requests.at(-1).argv.slice(-4), ['lifecycle', 'set', 'alpha', 'parked']);
+    const progress = Array.from({length: 6}, (_, index) => `App ${index}: no saved windows selected; not launching`);
+    f.requests.at(-1).reply(2, '', [...progress, 'wsctl: restore alpha social-apps window-2 verified 9.1s',
+        'wsctl: Workspace contains unmatched or missing windows', ''].join('\n'));
+    await settled();
+    assert.match(v.message.text, /Could not set Alpha to Parked\. Workspace contains unmatched or missing windows/);
+    assert.doesNotMatch(v.message.text, /not launching|wsctl:/);
+});
+
 test('lifecycle partial retry must be explicit and busy disables individual/profile actions', async () => {
     const f = fixture({legacy: false});
     let v = await openLifecycle(f, LIFECYCLE_SAMPLE, {busy: true});
