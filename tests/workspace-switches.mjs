@@ -77,7 +77,20 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
     const activated = [];
     const idles = new Map();
     const clock = {us: 1000};
-    const session = {isLocked: false, isGreeter: false};
+    const session = new Actor({isLocked: false, isGreeter: false});
+    // The top bar's left box: GNOME 46 starts it with Activities.
+    const leftBox = new Actor({name: 'left box'});
+    leftBox.get_children = () => [...leftBox.children];
+    leftBox.insert_child_at_index = (child, index) => {
+        leftBox.children.splice(index, 0, child);
+        child.get_parent = () => leftBox;
+    };
+    leftBox.set_child_at_index = (child, index) => {
+        leftBox.children.splice(leftBox.children.indexOf(child), 1);
+        leftBox.children.splice(index, 0, child);
+    };
+    const activities = {container: new Actor({name: 'activities'})};
+    leftBox.insert_child_at_index(activities.container, 0);
     const overview = new Actor({visible: false, deferHide: false});
     const profileIO = {queries: [], reads: [], monitors: [], paths: [], streams: []};
     const makeInfo = ({type = 'regular', size = 4096, inode = '12'} = {}) => ({
@@ -188,6 +201,7 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
         constructor() {
             super({visible: true});
             this.menu = new Menu();
+            this.container = new Actor({name: 'workspace switches'});
         }
         destroy() {
             this.menu.setOpen(false);
@@ -310,9 +324,10 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
         Meta: {prefs_get_workspace_name: index => gnome.names[index]},
         Shell: {WindowTracker: {get_default: () => ({get_window_app: win => app(win.appId)})}},
         global: {workspace_manager: manager, get_current_time: () => 4242},
-        Main: {sessionMode: session, overview, panel: {addToStatusArea(name, button, position, box) {
+        Main: {sessionMode: session, overview, panel: {statusArea: {activities}, addToStatusArea(name, button, position, box) {
             statusArea[name] = button;
             button.placement = {position, box};
+            leftBox.insert_child_at_index(button.container, Math.min(position, leftBox.children.length));
         }}},
         St: {
             Widget: Actor, Icon: Actor, Label: Actor, BoxLayout: Actor, ScrollView: Actor, Button: Actor, Bin: Actor,
@@ -337,6 +352,7 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, legacy = tr
     const [list, , manage] = button.menu.items;
     const f = {
         switches, button, iconCalls, requests, probes, timers, idles, clock, session, overview, statusArea, activated, gnome, manager, settings, list, manage,
+        leftBox, activities,
         keys: context.Clutter, profileIO,
         app, window, normalizeWorkspaceList, workspaceChanges, normalizeLifecycleList,
         get dialog() { return dialog; },
@@ -714,6 +730,21 @@ test('a successful Apply closes the dialog and clears the error icon', async () 
 test('the workspace button sits on the left of the top bar after Activities', () => {
     const f = fixture();
     assert.deepEqual(plainJson(f.button.placement), {position: 1, box: 'left'});
+    assert.deepEqual(f.leftBox.children, [f.activities.container, f.button.container]);
+});
+
+test('the workspace button returns after Activities when GNOME rebuilds the top bar', () => {
+    const f = fixture();
+    const other = new Actor({name: 'another extension'});
+    f.leftBox.insert_child_at_index(other, 2);
+    // After unlock, GNOME re-adds Activities after the items already present.
+    f.leftBox.set_child_at_index(f.activities.container, f.leftBox.children.length - 1);
+    f.session.emit('updated');
+    assert.deepEqual(f.leftBox.children, [other, f.activities.container, f.button.container]);
+    f.session.emit('updated');
+    assert.deepEqual(f.leftBox.children, [other, f.activities.container, f.button.container]);
+    f.switches.destroy();
+    assert.equal([...f.session.handlers.values()].some(([name]) => name === 'updated'), false);
 });
 
 test('Close hides the dialog while the queue continues and Manage shows the same progress', async () => {
