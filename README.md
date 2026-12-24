@@ -18,8 +18,9 @@ after receiving a valid report for that login.
 
 ## Switch workspaces
 
-The left side of the top bar, after Activities, shows the confirmed desktop
-profile when workspace lifecycle is enabled. For an idle custom selection it
+The left side of the top bar, right after Activities and its workspace dots,
+shows the confirmed desktop profile when workspace lifecycle is enabled. It
+returns there whenever GNOME rebuilds the top bar, for example after unlocking. For an idle custom selection it
 names the closest profile with the added (`+`) and missing (`−`) workspaces,
 or shows Custom workspaces when no profile is close. An updating or unavailable
 profile has its own label. In legacy mode it shows the current GNOME workspace.
