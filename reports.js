@@ -28,6 +28,16 @@ function workspaceMessage(value) {
     return message.length > 240 ? `${message.slice(0, 239)}…` : message;
 }
 
+// wsctl writes provider progress to stderr and its error last, as "wsctl: <reason>".
+function commandError(stderr) {
+    const lines = text(stderr).split('\n');
+    let start = lines.findLastIndex(line => line.startsWith('wsctl: '));
+    if (start < 0)
+        start = lines.findLastIndex(line => line.trim().length > 0);
+    const message = start < 0 ? '' : lines.slice(start).join(' ');
+    return workspaceMessage(message.startsWith('wsctl: ') ? message.slice('wsctl: '.length) : message);
+}
+
 function normalizeWorkspaceList(value) {
     if (!Array.isArray(value?.workspaces))
         throw new Error('Workspace State returned an invalid workspace list.');
@@ -741,7 +751,7 @@ export {
     normaliseStatus, elapsedSince, displayState, eventTime, stateIcon,
     overallFraction, normalizeAlerts, safeGcName, gcTimestamp,
     normalizeGcProfiles, gcProfilePresentation, gcEventTime, hudBounds,
-    normalizeWorkspaceList, workspaceMessage, primaryWorkspace, defaultDesired, workspaceChanges,
+    normalizeWorkspaceList, workspaceMessage, commandError, primaryWorkspace, defaultDesired, workspaceChanges,
     LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleChanges, closestProfile,
     validLifecycleSlots, planLifecycleChanges, verifyLifecycleSet, lifecycleProfileTargets, lifecycleProfileFailures,
     PROFILE_PROGRESS_FILENAME, PROFILE_PROGRESS_MAX_BYTES, normalizeProfileProgress, profileProgressText,

@@ -23,7 +23,7 @@ import {
     TERMINAL_STATES, GC_MAX_STATUS_BYTES, STALE_STARTUP_PRESENTATION_MS,
     normaliseStatus, normalizeAlerts, normalizeGcProfiles,
     startupRestorationTerminal, sameOperationContext,
-    normalizeWorkspaceList, workspaceMessage, primaryWorkspace, defaultDesired, workspaceChanges,
+    normalizeWorkspaceList, workspaceMessage, commandError, primaryWorkspace, defaultDesired, workspaceChanges,
     LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleChanges, closestProfile,
     validLifecycleSlots, planLifecycleChanges, verifyLifecycleSet, lifecycleProfileTargets, lifecycleProfileFailures,
     PROFILE_PROGRESS_FILENAME, PROFILE_PROGRESS_MAX_BYTES, normalizeProfileProgress, profileProgressText,
@@ -1591,7 +1591,7 @@ class WorkspaceSwitchMenu {
             throw new Error('Workspace list request cancelled.');
         const {stdout, stderr, code} = await this._run(['list', '--json'], '10s', request);
         if (code !== 0)
-            throw new Error(workspaceMessage(stderr) || 'Workspace State could not list workspaces.');
+            throw new Error(commandError(stderr) || 'Workspace State could not list workspaces.');
         const legacy = normalizeWorkspaceList(JSON.parse(stdout));
         return {...legacy, busy: lifecycleBusy || legacy.busy, mode: 'workspace', profiles: []};
     }
@@ -1837,7 +1837,7 @@ class WorkspaceSwitchMenu {
                     const message = detail || ((step.id || step.profile) ? workspaceMessage(stderr) : '');
                     errors.push(`${label} was incomplete.${message ? ` ${message}` : ''}`);
                 } else if (code !== 0)
-                    throw new Error(workspaceMessage(stderr) || 'Workspace State could not complete the transition.');
+                    throw new Error(commandError(stderr) || 'Workspace State could not complete the transition.');
                 else if (step.profile)
                     expected = lifecycleProfileTargets(stdout, profileWorkspaces);
                 else if (step.id) {
