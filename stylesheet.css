@@ -320,12 +320,6 @@
     spacing: 8px;
 }
 
-.login-hud-action-status {
-    padding: 8px 4px;
-    color: #72e8dc;
-    font-weight: 700;
-}
-
 .login-hud-button {
     min-width: 172px;
     padding: 8px 14px;

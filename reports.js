@@ -18,6 +18,11 @@ const GC_MAX_STATUS_BYTES = 2 * 1024 * 1024;
 const GC_MAX_PROFILES = 256;
 const GC_STATES = new Set(['pending', 'running', 'ok', 'failed', 'disabled']);
 
+// An older wsctl, for example after a rollback, also has steps that did not start.
+function currentState(value) {
+    return value === 'pending' || value === 'waiting' ? 'running' : value;
+}
+
 function text(value, fallback = '') {
     return typeof value === 'string' && value.length > 0 ? value : fallback;
 }
@@ -63,7 +68,7 @@ function normalizeLifecycleList(value) {
         const {id, name, desired} = row ?? {};
         check(typeof id === 'string' && LIFECYCLE_ID.test(id) && !ids.has(id) &&
             typeof name === 'string' && name.trim() && name.length <= 512 &&
-            !/[\p{Cc}\p{Bidi_Control}]/u.test(name) && LIFECYCLE_STATES.includes(desired));
+            !/[\p{Cc}\p{Bidi_Control}]/u.test(name) && (desired === 'unknown' || LIFECYCLE_STATES.includes(desired)));
         ids.add(id);
         return {id, name, desired};
     });
@@ -126,14 +131,19 @@ function switchOutcome(code, stdout, stderr) {
     // The yellow lines of every workspace that took part, keyed by its id.
     const rows = (report?.rows ?? []).filter(row => row.state !== 'skipped').map(row => ({
         id: row.id,
-        lines: row.state !== 'degraded' ? [] :
-            (row.notes.length ? row.notes : [row.message || 'not everything was done'])
-                .map(note => `${row.label}: ${note}`),
+        lines: (row.state === 'degraded' && !row.notes.length ? [row.message || 'not everything was done'] : row.notes)
+            .map(note => `${row.label}: ${note}`),
     }));
+    // A workspace that failed for a reason of its own says so; the rest went on.
+    const failed = report?.state === 'failed' ? report.rows.filter(row => row.state === 'failed') : [];
+    const own = failed.filter(row => row.message && row.message !== report.message);
+    const critical = own.map(row => `${row.label}: ${row.message}`);
+    if (reason && (!own.length || own.length < failed.length))
+        critical.unshift(`The switch did not finish: ${reason}`);
     // A degraded answer is never shown as green.
     if (!reason && (code === 3 || report.state === 'degraded') && !rows.some(row => row.lines.length))
         rows.push({id: '', lines: [report?.message || 'Some steps of the switch did not happen.']});
-    return {critical: reason && `The switch did not finish: ${reason}`, rows};
+    return {critical, rows};
 }
 
 function lifecycleStateLabel(state) {
@@ -143,11 +153,12 @@ function lifecycleStateLabel(state) {
 // Of the profiles sharing an unparked workspace, the one whose Active and
 // Background members differ least. Presentation only.
 function closestProfile(rows, profiles, profileWorkspaces) {
-    const unparked = rows.filter(row => row.desired !== 'parked').map(row => row.id);
+    const known = new Set(rows.filter(row => row.desired !== 'unknown').map(row => row.id));
+    const unparked = rows.filter(row => known.has(row.id) && row.desired !== 'parked').map(row => row.id);
     let closest = null;
     let distance = 4;
     for (const id of profileWorkspaces ? profiles : []) {
-        const members = profileWorkspaces.get(id);
+        const members = profileWorkspaces.get(id).filter(row => known.has(row));
         const added = unparked.filter(row => !members.includes(row));
         const missing = members.filter(row => !unparked.includes(row));
         if (missing.length < members.length && added.length + missing.length < distance) {
@@ -283,7 +294,8 @@ function normaliseStatus(raw) {
         if (!(field in raw))
             throw new Error(`The status document is missing ${field}.`);
     }
-    if (!STATES.has(raw.overall_state))
+    const overallState = currentState(raw.overall_state);
+    if (!STATES.has(overallState))
         throw new Error(`Unknown overall state: ${String(raw.overall_state)}.`);
     if (!Array.isArray(raw.stages))
         throw new Error('The stages field must be an array.');
@@ -296,9 +308,9 @@ function normaliseStatus(raw) {
             if (!(field in item))
                 throw new Error(`Stage ${index + 1} is missing ${field}.`);
         }
-        if (!STATES.has(item.state))
+        const input = {...item, state: currentState(item.state)};
+        if (!STATES.has(input.state))
             throw new Error(`Stage ${index + 1} has an unknown state.`);
-        const input = item;
         const explicitFraction = fraction(input.fraction);
         const countedFraction = typeof input.current === 'number' &&
             typeof input.total === 'number' && input.total > 0
@@ -338,7 +350,7 @@ function normaliseStatus(raw) {
         sessionId: text(raw.session_id, 'unknown session'),
         startedAt: text(raw.started_at),
         updatedAt: text(raw.updated_at),
-        overallState: raw.overall_state,
+        overallState,
         overallMessage: text(raw.overall_message, 'Preparing your session…'),
         errorLogPath: typeof raw.error_log_path === 'string' && raw.error_log_path.startsWith('/')
             ? raw.error_log_path : null,

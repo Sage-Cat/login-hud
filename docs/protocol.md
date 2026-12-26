@@ -66,7 +66,8 @@ session:
 
 A stage requires `id`, `state`, and `message`; `label` or `name` supplies its
 heading. States are `running`, `ready`, `degraded`, `failed` and `skipped`; all
-but `running` are terminal. `running` has no colour, `ready` is green,
+but `running` are terminal. `pending` and `waiting` of an older `wsctl` count as
+`running`. `running` has no colour, `ready` is green,
 `degraded` is yellow and `failed`, a critical error, is red. `notes` is a list
 of at most 20 sentences, one for each step that surely did not happen; the HUD
 shows each on its own line.
@@ -176,7 +177,8 @@ The dialog runs two fixed commands of `~/.local/bin/wsctl`.
 ```
 
 The HUD reads the fields shown, without `compact_workspaces`, and ignores any
-others. `desired` is `active`, `background` or `parked`, the state chosen last.
+others. `desired` is `active`, `background` or `parked`, the state chosen last, or
+`unknown` if the saved state cannot be read; such a workspace has no slider.
 `current_profile` is the profile chosen last, or null for custom. `last_save` is
 null before the first save. IDs match `[a-z][a-z0-9_-]{0,47}`. For a custom set
 the panel names the closest profile that shares an open workspace and differs in
@@ -198,5 +200,6 @@ While its command runs, the dialog reads `switch-status.json` from
 `$XDG_RUNTIME_DIR/workspace-state/` once a second and shows it only when
 `started_at` is not older than the start of the first running command, in whole
 seconds. The answers of the commands are the result. A degraded row without
-`notes` shows its `message`. A failed command shows its reason, taken from the
-report or from the `wsctl: ` line of its error output.
+`notes` shows its `message`. A failed row shows its own `message` in red. If the
+whole command failed, one red sentence shows its reason, taken from the report or
+from the `wsctl: ` line of its error output.

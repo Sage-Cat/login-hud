@@ -1370,6 +1370,8 @@ class WorkspaceSwitchMenu {
     _recordChoices() {
         const members = this._profileWorkspaces.get(this._selectedProfile);
         for (const row of this._rowsData) {
+            if (row.desired === 'unknown')
+                continue;
             if (!members)
                 row.desired = this._edits.get(row.id) ?? row.desired;
             else if (!members.includes(row.id))
@@ -1400,15 +1402,15 @@ class WorkspaceSwitchMenu {
             const {stdout, stderr, code} = await this._run(['apply', ...choices], WORKSPACE_APPLY_TIMEOUT);
             outcome = switchOutcome(code, stdout, stderr);
         } catch (error) {
-            outcome = {critical: `The switch did not finish: ${workspaceMessage(error.message)}`, rows: []};
+            outcome = {critical: [`The switch did not finish: ${workspaceMessage(error.message)}`], rows: []};
         }
         if (!this._button || this._job !== job)
             return;
         // A later answer replaces an earlier row of the same workspace only.
         for (const row of outcome.rows)
             job.rows.set(row.id || Symbol('answer'), row.lines);
-        if (outcome.critical)
-            job.critical.add(outcome.critical);
+        for (const line of outcome.critical)
+            job.critical.add(line);
         if (--job.pending)
             return;
         this._stopJob();
@@ -1648,6 +1650,11 @@ class WorkspaceSwitchMenu {
         const manage = this._manage;
         const row = new St.BoxLayout({vertical: true, style_class: 'workspace-manage-row'});
         row.add_child(new St.Label({text: workspace.name, style_class: 'workspace-manage-name', x_expand: true}));
+        if (workspace.desired === 'unknown') {
+            row.add_child(new St.Label({text: 'Its saved state cannot be read.', style_class: 'workspace-manage-critical'}));
+            manage.rows.add_child(row);
+            return;
+        }
         const choices = new St.BoxLayout({vertical: true, style_class: 'workspace-manage-choices',
             visible: !this._selectedProfile});
         const slider = createWorkspaceSlider(0);

@@ -577,7 +577,7 @@ test('the panel names the current profile, and custom when none was chosen', asy
 test('an unusable list leaves Apply unavailable and shows why', async () => {
     for (const [code, stdout, message] of [
         [0, JSON.stringify({...listReport(SAMPLE), version: 1}), /invalid workspace list/],
-        [0, JSON.stringify(listReport([row('alpha', 'Alpha', 'unknown')])), /invalid workspace list/],
+        [0, JSON.stringify(listReport([row('alpha', 'Alpha', 'odd')])), /invalid workspace list/],
         [0, JSON.stringify(listReport(SAMPLE, {current_profile: 'missing'})), /invalid workspace list/],
         [0, 'not json', /JSON/],
         [0, JSON.stringify({version: 2, enabled: false, busy: false}), /not turned on/],
@@ -603,6 +603,22 @@ test('an unusable list leaves Apply unavailable and shows why', async () => {
     f.manage.emit('activate');
     await settled();
     assert.match(f.view.message.text, /Could not start Workspace State/);
+});
+
+test('a workspace that cannot be read has no choice and the others keep theirs', async () => {
+    const workspaces = [row('alpha', 'Alpha'), row('bravo', 'Bravo', 'unknown'), row('charlie', 'Charlie', 'parked')];
+    const {f, view} = await start({}, workspaces);
+    assert.deepEqual(plainJson(view.rows.map(control => control.workspace.id)), ['alpha', 'charlie']);
+    assert.deepEqual(plainJson(view.m.rows.children[1].children.map(label => label.text)),
+        ['Bravo', 'Its saved state cannot be read.']);
+    choose(view, 1, 'active');
+    view.apply.action();
+    assert.deepEqual(applied(f), [['charlie=active']]);
+    const other = await start({}, workspaces);
+    other.view.profile('gaming').emit('clicked');
+    other.view.apply.action();
+    assert.deepEqual(applied(other.f), [['--profile', 'gaming']]);
+    assert.deepEqual(plainJson(other.view.rows.map(control => control.workspace.desired)), ['parked', 'active']);
 });
 
 test('a list without named workspaces is neutral', async () => {
@@ -869,6 +885,27 @@ test('a command that is not a result gives one red sentence', async () => {
     view.apply.action();
     await f.requests.at(-1).fail();
     assert.deepEqual(f.view.lines('critical'), ['The switch did not finish: Could not read Workspace State']);
+});
+
+test('a red workspace is named and the yellow lines of all stay', async () => {
+    const damaged = stage('Alpha', 'failed', [], {message: 'the saved state cannot be read'});
+    const unsaved = stage('Bravo', 'failed', ['Viber was not read'], {message: 'Not saved, so it stays open'});
+    const late = stage('Charlie', 'failed', ['Steam did not open'], {message: 'Not finished within 3 minutes'});
+    for (const [rows, message, critical, notes] of [
+        [[damaged, unsaved, stage('Charlie', 'degraded', ['Steam did not open'])], 'Finished',
+            ['Alpha: the saved state cannot be read', 'Bravo: Not saved, so it stays open'],
+            ['Bravo: Viber was not read', 'Charlie: Steam did not open']],
+        [[damaged, late], late.message,
+            ['The switch did not finish: Not finished within 3 minutes', 'Alpha: the saved state cannot be read'],
+            ['Charlie: Steam did not open']],
+    ]) {
+        const {f, view} = await start();
+        choose(view, 0, 'parked');
+        view.apply.action();
+        await f.requests.at(-1).reply(1, answer('failed', rows, {message}));
+        assert.deepEqual(f.view.lines('critical'), critical);
+        assert.deepEqual(f.view.lines('note'), notes);
+    }
 });
 
 test('a result of a closed dialog marks the panel until it is seen', async () => {

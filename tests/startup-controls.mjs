@@ -370,6 +370,10 @@ test('closest profile tolerates at most three membership differences', () => {
     assert.equal(match(['a']), 'pair + -b');
     assert.equal(match(['a', 'b', 'd', 'e', 'f']), 'pair +def -');
     assert.equal(match(['c', 'd', 'e', 'f']), null);
+    // Nothing is said about a workspace whose state cannot be read.
+    const unread = closestProfile(rows(['a']).map(row => row.id === 'b' ? {...row, desired: 'unknown'} : row),
+        ['pair'], members);
+    assert.deepEqual([[...unread.added], [...unread.missing]], [[], []]);
     assert.equal(match(['d']), null);
     assert.equal(match(['a', 'b'], null), null);
 });
@@ -615,8 +619,12 @@ test('a running restore shows progress only, and a failed row alone is red', () 
         assert.ok(failed.texts.includes('the disk is full'));
         assert.deepEqual(failed.actions, ['Show full error log', 'Close']);
     }
-    for (const state of ['pending', 'waiting'])
-        assert.throws(() => renderStatus(lifecycleStartupDocument({stages: [study(state)]})), /unknown state/);
+    // An older wsctl, for example after a rollback.
+    for (const state of ['pending', 'waiting']) {
+        const old = renderStatus(lifecycleStartupDocument({overall_state: state, stages: [study(state)]}));
+        assert.deepEqual(old.rows, ['login-hud-row login-hud-row-running']);
+    }
+    assert.throws(() => renderStatus(lifecycleStartupDocument({stages: [study('odd')]})), /unknown state/);
 });
 
 test('twenty long sentences of a row are all shown and wrapped', () => {

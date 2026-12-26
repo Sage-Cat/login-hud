@@ -83,8 +83,8 @@ replaces the earlier one. The result appears when the last command has ended and
 covers all of them: a later answer replaces an earlier row of the same
 workspace only. Closing the dialog leaves the switch running. A switch
 with every step done closes the dialog. Otherwise it stays open with one yellow
-line for each step that did not happen, or one red sentence when the system did
-not respond. If the dialog was closed, the top-bar icon marks the result until
+line for each step that did not happen, and one red sentence for each workspace
+that failed, or for a system that did not respond. If the dialog was closed, the top-bar icon marks the result until
 you open it. The icon is red only when `wsctl` failed or did not answer. The list stays until the next Apply.
 
 The command is given seven minutes: the three-minute limit of a procedure and
