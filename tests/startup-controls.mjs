@@ -301,16 +301,17 @@ test('status action rebuild preserves keyboard focus and moves pending abort foc
     assert.equal(focus.reactive, true);
     const elsewhere = {name: 'another HUD or desktop actor'};
     focus = elsewhere; const grabs = focused;
-    hud._renderActions({...status, overallState: 'failed', stages: [{state: 'failed'}, {state: 'running'}]});
+    hud._renderActions({...status, operationState: 'failed', overallState: 'failed', stages: [{state: 'failed'}]});
     assert.equal(focus, elsewhere); assert.equal(focused, grabs);
     focus = children.find(actor => actor._loginHudAction === 'error-log');
-    hud._renderActions({...status, overallState: 'failed', stages: [{state: 'failed'}]});
+    hud._renderActions({...status, operationState: 'failed', overallState: 'failed', stages: [{state: 'failed'}],
+        errorLogPath: '/tmp/new-synthetic-error.log'});
     assert.equal(focus._loginHudAction, 'error-log');
 });
 
 
-test('Escape does what the visible close action does and keeps focus after completion', () => {
-    let focus = null; let closed = 0;
+test('Escape closes the HUD, in the background while the restore runs, and keeps focus', () => {
+    let focus = null; let closed = 0; let backgrounded = 0;
     const children = [];
     class Actor {
         constructor(props) { Object.assign(this, props); }
@@ -330,14 +331,18 @@ test('Escape does what the visible close action does and keeps focus after compl
             add_child(actor) { children.push(actor); },
         },
         _onCloseRequested: () => closed++,
+        _onBackgroundRequested: () => backgrounded++,
+        _onStartupAbortRequested: () => assert.fail('Escape never aborts'),
         scheduleProgressFill() {},
     });
     const key = symbol => hud._onPanelKey({get_key_symbol: () => symbol});
     const status = startupFixture().status;
     hud._renderActions(status);
     focus = children.find(actor => actor._loginHudAction === 'startup-background');
-    // A running restoration has no close action: Escape never hides or aborts it.
-    assert.equal(key(Clutter.KEY_Escape), Clutter.EVENT_PROPAGATE);
+    // A running restoration has no close action: Escape sends it to the background.
+    assert.equal(key(Clutter.KEY_Escape), Clutter.EVENT_STOP);
+    assert.equal(backgrounded, 1);
+    assert.equal(closed, 0);
     hud._renderActions({...status, operationState: 'completed', overallState: 'ready'});
     assert.equal(focus._loginHudAction, 'close');
     assert.equal(key(Clutter.KEY_Return), Clutter.EVENT_PROPAGATE);
@@ -347,6 +352,7 @@ test('Escape does what the visible close action does and keeps focus after compl
     hud._renderActions({...status, operationState: 'failed', overallState: 'failed', stages: [{state: 'failed'}]});
     assert.equal(key(Clutter.KEY_Escape), Clutter.EVENT_STOP);
     assert.equal(closed, 2);
+    assert.equal(backgrounded, 1);
 });
 
 test('closest profile tolerates at most three membership differences', () => {
@@ -491,7 +497,7 @@ test('startup action actors rebuild for authority, pending, failure, log-target 
         status => ({...status, operationId: 'b'.repeat(32)}),
         status => ({...status, sessionId: 'new-login'}),
         status => ({...status, operationState: 'cancelling'}),
-        status => ({...status, overallState: 'failed', stages: [{state: 'failed'}]}),
+        status => ({...status, operationState: 'failed', overallState: 'failed', stages: [{state: 'failed'}]}),
         status => ({...status, errorLogPath: '/tmp/new-synthetic-error.log'}),
         status => ({...status, overallState: 'degraded', operationState: 'cancelled', cancelled: true}),
     ];
@@ -506,14 +512,24 @@ test('startup action actors rebuild for authority, pending, failure, log-target 
     assert.equal(old.destroyed, true); assert.equal(f.children[0].reactive, false);
 });
 
-test('running failed startup reuses its log and actions across progress publications', () => {
+test('a red row changes neither actions nor focus while the restore runs', () => {
+    const f = actionReuseFixture(); const base = startupFixture().status;
+    f.hud._renderActions(base);
+    const first = [...f.children]; first[1].grab_key_focus();
+    f.hud._renderActions({...base, errorLogPath: base.errorLogPath,
+        stages: [{id: 'last-save', state: 'failed'}, {state: 'running'}]});
+    assert.deepEqual(f.children, first);
+    assert.equal(f.focus(), first[1]);
+    assert.deepEqual(f.children.map(actor => actor.label), ['Abort restoration', 'Run in background']);
+});
+
+test('a finished failed startup reuses its log and actions across publications', () => {
     const f = actionReuseFixture(); const base = {...startupFixture().status,
-        overallState: 'failed', stages: [{state: 'failed'}, {state: 'running'}],
+        operationState: 'failed', overallState: 'failed', stages: [{state: 'failed'}],
         errorLogPath: '/tmp/synthetic-error.log'};
     f.hud._renderActions(base);
     const first = [...f.children]; const primary = f.hud._primaryAction;
-    f.hud._renderActions({...base, stages: [{state: 'failed', message: 'Same failure'},
-        {state: 'running', message: 'Another application is waiting'}]});
+    f.hud._renderActions({...base, stages: [{state: 'failed', message: 'Same failure'}]});
     assert.deepEqual(f.children, first); assert.equal(f.hud._primaryAction, primary);
     let log = null; f.hud._onOpenLogRequested = path => { log = path; };
     f.children.find(actor => actor._loginHudAction === 'error-log').click();
@@ -550,6 +566,7 @@ function renderStatus(document) {
         rows: rows.children.map(actor => actor.style_class),
         notes: all.filter(actor => actor.style_class === 'login-hud-note'),
         texts: all.map(actor => actor.text).filter(Boolean),
+        lines: all.filter(actor => actor.style_class === 'login-hud-row-message'),
         spinners: all.filter(actor => actor.style_class === 'login-hud-indeterminate').length,
     };
 }
@@ -582,12 +599,23 @@ test('a running restore shows progress only, and a failed row alone is red', () 
     assert.equal(running.title.text, 'Restoring workspace');
     assert.deepEqual(running.rows, ['login-hud-row login-hud-row-running']);
     assert.deepEqual(running.actions, ['Abort restoration', 'Run in background']);
-    const failed = renderStatus(lifecycleStartupDocument({operation_state: 'failed', overall_state: 'failed',
-        stages: [study('ready'), lastSave('failed', [])]}));
-    assert.equal(failed.title.text, 'Startup did not finish');
-    assert.equal(failed.title.style_class, 'login-hud-title login-hud-title-failed');
-    assert.ok(failed.texts.includes('the disk is full'));
-    assert.deepEqual(failed.actions, ['Show full error log', 'Close']);
+    const saving = renderStatus(lifecycleStartupDocument({
+        stages: [study('running'), lastSave('failed', [])]}));
+    assert.deepEqual(saving.actions, ['Abort restoration', 'Run in background']);
+    assert.ok(saving.rows.includes('login-hud-row login-hud-row-failed'));
+    for (const [stages, title] of [
+        [[study('ready'), lastSave('failed', [])], 'The last save failed'],
+        [[study('failed'), lastSave('failed', [])], 'Startup did not finish'],
+        [[study('degraded', ['Viber did not open']), lastSave('failed', [])], 'Startup did not finish'],
+        [[lastSave('failed', [])], 'Startup did not finish'],
+    ]) {
+        const failed = renderStatus(lifecycleStartupDocument({operation_state: 'failed', overall_state: 'failed',
+            stages}));
+        assert.equal(failed.title.text, title);
+        assert.equal(failed.title.style_class, 'login-hud-title login-hud-title-failed');
+        assert.ok(failed.texts.includes('the disk is full'));
+        assert.deepEqual(failed.actions, ['Show full error log', 'Close']);
+    }
     for (const state of ['pending', 'waiting'])
         assert.throws(() => renderStatus(lifecycleStartupDocument({stages: [study(state)]})), /unknown state/);
 });
@@ -598,4 +626,13 @@ test('twenty long sentences of a row are all shown and wrapped', () => {
         stages: [study('degraded', notes)]}));
     assert.deepEqual(view.notes.map(label => label.text), notes);
     assert.ok(view.notes.every(label => label.clutter_text.line_wrap && label.clutter_text.ellipsize === 0));
+});
+
+test('long row messages wrap like the notes', () => {
+    const message = 'The disk is full '.repeat(12).trim();
+    const view = renderStatus(lifecycleStartupDocument({operation_state: 'failed', overall_state: 'failed',
+        stages: [{...lastSave('failed', []), message}]}));
+    assert.ok(view.lines.length && view.lines.every(label =>
+        label.clutter_text.line_wrap && label.clutter_text.ellipsize === 0));
+    assert.match(source, /this\._overall\.clutter_text\.line_wrap = true;/);
 });

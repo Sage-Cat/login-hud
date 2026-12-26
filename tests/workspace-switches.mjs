@@ -176,7 +176,7 @@ function fixture({names = ['Alpha', 'Bravo', 'Charlie'], active = 0, spawnError 
             this.handlers = new Actor();
         }
         addButton(info) {
-            const button = new Actor({label: info.label, action: info.action});
+            const button = new Actor({label: info.label, action: info.action, key: info.key});
             this.buttons.push(button);
             return button;
         }
@@ -589,6 +589,10 @@ test('an unusable list leaves Apply unavailable and shows why', async () => {
         f.manage.emit('activate');
         await f.requests[0].reply(code, stdout, 'wsctl: synthetic list failure');
         assert.match(f.view.message.text, message);
+        // Only wsctl failing or not answering is red.
+        const neutral = /not turned on/.test(f.view.message.text);
+        assert.equal(f.icon.visible, !neutral);
+        assert.equal(f.icon.style_class.endsWith('workspace-result-critical'), !neutral);
         assert.equal(f.view.apply.reactive, false);
         assert.equal(f.view.rows.length, 0);
         f.view.apply.action();
@@ -599,6 +603,45 @@ test('an unusable list leaves Apply unavailable and shows why', async () => {
     f.manage.emit('activate');
     await settled();
     assert.match(f.view.message.text, /Could not start Workspace State/);
+});
+
+test('a list without named workspaces is neutral', async () => {
+    const f = fixture();
+    await f.openManage([], {profiles: [], profile_workspaces: {}});
+    assert.match(f.view.message.text, /No named workspaces/);
+    assert.equal(f.icon.visible, false);
+});
+
+test('Escape closes the dialog', async () => {
+    const {f, view} = await start();
+    assert.equal(view.close.key, f.keys.KEY_Escape);
+    view.close.action();
+    assert.equal(f.dialog.isOpen, false);
+});
+
+test('destroy cancels the monitors and a running list read', async () => {
+    const f = fixture({panelProfile: true});
+    assert.ok(f.monitors.length);
+    const [pending] = f.requests;
+    f.switches.destroy();
+    assert.equal(pending.cancellable.cancelled, true);
+    assert.ok(f.monitors.every(monitor => monitor.cancelled && monitor.handlerCount === 0));
+    await pending.reply(0, JSON.stringify(listReport(SAMPLE, {})));
+    assert.equal(f.requests.length, 1);
+});
+
+test('a stale list reply is ignored', async () => {
+    const f = fixture();
+    f.manage.emit('activate');
+    const stale = f.requests[0];
+    f.dialog.destroy();
+    assert.equal(stale.cancellable.cancelled, true);
+    f.manage.emit('activate');
+    await stale.reply(0, JSON.stringify(listReport(SAMPLE, {current_profile: 'gaming'})));
+    assert.equal(f.view.rows.length, 0);
+    await f.lifecycleReport([SAMPLE[0]], {profile_workspaces: {professional: ['alpha'], gaming: []}});
+    assert.equal(f.view.rows.length, 1);
+    assert.equal(f.view.m.profileControls.some(item => item.current.visible), false);
 });
 
 test('sliders have three stops and submit nothing before Apply', async () => {
@@ -743,29 +786,69 @@ test('Apply stays available while a restore runs', async () => {
     assert.deepEqual(applied(f), [['alpha=parked']]);
 });
 
-test('Apply stays available during a switch and the last command owns the result', async () => {
+async function applyTwice() {
     const {f, view} = await start();
     choose(view, 0, 'parked');
     view.apply.action();
     const first = f.requests.at(-1);
     assert.equal(view.rows[0].slider.value, 1);
-    choose(view, 0, 'active');
+    choose(view, 1, 'parked');
     assert.equal(view.apply.reactive, true);
     view.apply.action();
-    assert.deepEqual(applied(f), [['alpha=parked'], ['alpha=active']]);
+    assert.deepEqual(applied(f), [['alpha=parked'], ['bravo=parked']]);
     assert.equal(f.timers.size, 1);
-    await first.reply(1, answer('failed', [], {message: 'superseded'}));
-    assert.deepEqual(view.lines(), []);
+    return {f, view, first, second: f.requests.at(-1)};
+}
+
+test('the answers of two commands make one result', async () => {
+    const {f, view, first, second} = await applyTwice();
+    await first.reply(3, answer('degraded', [stage('Alpha', 'degraded', ['Viber did not close']),
+        stage('Bravo', 'skipped')]));
+    assert.deepEqual(view.lines(), [], 'the switch still runs');
     assert.equal(view.close.label, 'Close');
-    await f.requests.at(-1).reply(0, answer('ready'));
-    assert.equal(f.dialog.isOpen, false);
+    await second.reply(0, answer('ready', [stage('Alpha', 'skipped'), stage('Bravo')]));
+    assert.equal(f.dialog.isOpen, true);
+    assert.deepEqual(f.view.lines('note'), ['Alpha: Viber did not close']);
+    assert.equal(f.timers.size, 0);
+});
+
+test('a later row replaces the earlier one of the same workspace', async () => {
+    const {f, first, second} = await applyTwice();
+    await first.reply(3, answer('degraded', [stage('Alpha', 'degraded', ['Viber did not close'])]));
+    await second.reply(3, answer('degraded', [stage('Alpha'), stage('Bravo', 'degraded', ['Steam did not close'])]));
+    assert.deepEqual(f.view.lines(), ['Bravo: Steam did not close']);
+});
+
+test('a failed first command is still shown after a clean second one', async () => {
+    const {f, first, second} = await applyTwice();
+    await first.reply(1, answer('failed', [], {message: 'GNOME Shell does not respond'}));
+    await second.reply(0, answer('ready', [stage('Bravo')]));
+    assert.equal(f.dialog.isOpen, true);
+    assert.deepEqual(f.view.lines('critical'), ['The switch did not finish: GNOME Shell does not respond']);
+});
+
+test('a degraded answer without notes is yellow, never green', async () => {
+    for (const [code, state, rows, message, line] of [
+        [3, 'degraded', [stage('Alpha', 'degraded', [], {message: '4 of 5 windows'})], '', 'Alpha: 4 of 5 windows'],
+        [3, 'degraded', [stage('Alpha', 'degraded')], '', 'Alpha: not everything was done'],
+        [3, 'degraded', [], 'One workspace is incomplete', 'One workspace is incomplete'],
+        [3, 'ready', [stage('Alpha')], '', 'Some steps of the switch did not happen.'],
+    ]) {
+        const {f, view} = await start();
+        choose(view, 0, 'parked');
+        view.apply.action();
+        await f.requests.at(-1).reply(code, answer(state, rows, {message}));
+        assert.equal(f.dialog.isOpen, true);
+        assert.deepEqual(f.view.lines('note'), [line]);
+    }
 });
 
 test('a command that is not a result gives one red sentence', async () => {
     for (const [code, stdout, stderr, sentence] of [
         [1, answer('failed', [], {message: 'GNOME Shell does not respond'}), '', 'GNOME Shell does not respond'],
         [1, '', 'progress\nwsctl: the saved state cannot be read\n', 'the saved state cannot be read'],
-        [-1, '', '', 'Workspace State stopped without an answer.'],
+        [-1, '', '', 'wsctl ended without an answer'],
+        [1, '', 'Restoring example windows\n', 'wsctl ended without an answer'],
         [0, '{', '', 'Workspace State returned an unreadable result.'],
         [3, '{"version":1}', '', 'Workspace State returned an unreadable result.'],
         [0, answer('failed', [], {message: 'wsctl ran out of time'}), '', 'wsctl ran out of time'],
