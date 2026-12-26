@@ -368,13 +368,13 @@ test('closest profile tolerates at most three membership differences', () => {
     assert.equal(match(['a', 'b'], null), null);
 });
 
-test('panel names the closest profile and its difference only for an unconfirmed settled set', () => {
+test('panel names the closest profile and its difference for a custom set', () => {
     const {WorkspaceSwitchMenu} = runInNewContext(source + '\n;({WorkspaceSwitchMenu});',
         {GObject: {registerClass: cls => cls}, St: {Widget: class {}}, Extension: class {}});
-    const row = (id, name, desired = 'active') => ({id, name, desired, observed: desired, phase: 'idle'});
+    const row = (id, name, desired = 'active') => ({id, name, desired});
     const panel = Object.assign(Object.create(WorkspaceSwitchMenu.prototype), {
-        _button: {}, _label: {}, _icon: {}, _mode: 'lifecycle',
-        _hasCurrentProfile: true, _currentProfile: null, _profiles: ['alpha-bravo'],
+        _button: {}, _label: {}, _icon: {}, _enabled: true,
+        _currentProfile: null, _profiles: ['alpha-bravo'],
         _profileWorkspaces: new Map([['alpha-bravo', ['alpha', 'bravo']]]),
         _rowsData: [row('alpha', 'Alpha'), row('bravo', 'Bravo'), row('charlie', 'Charlie', 'background')]});
     panel._syncStatus();
@@ -384,9 +384,6 @@ test('panel names the closest profile and its difference only for an unconfirmed
     panel._rowsData = [row('alpha', 'Alpha'), row('bravo', 'Bravo', 'parked'), row('charlie', 'Charlie', 'parked')];
     panel._syncStatus();
     assert.equal(panel._label.text, 'Alpha & Bravo − Bravo');
-    panel._rowsData[0].phase = 'opening';
-    panel._syncStatus();
-    assert.equal(panel._label.text, 'Profile unconfirmed');
     panel._currentProfile = 'alpha-bravo';
     panel._syncStatus();
     assert.equal(panel._label.text, 'Alpha & Bravo');
@@ -521,4 +518,84 @@ test('running failed startup reuses its log and actions across progress publicat
     let log = null; f.hud._onOpenLogRequested = path => { log = path; };
     f.children.find(actor => actor._loginHudAction === 'error-log').click();
     assert.equal(log, '/tmp/synthetic-error.log');
+});
+
+// Renders one publication with the real view methods and records what appears.
+function renderStatus(document) {
+    class Actor {
+        constructor(props = {}) { Object.assign(this, props); this.children = []; this.clutter_text = {}; }
+        add_child(child) { this.children.push(child); }
+        add_style_class_name() {}
+        destroy_all_children() { this.children.length = 0; }
+        connect() {}
+        play() {}
+    }
+    const St = {Widget: Actor, BoxLayout: Actor, Label: Actor, Icon: Actor, Button: Actor};
+    const {LoginHud, normaliseStatus} = runInNewContext(source + '\n;({LoginHud, normaliseStatus});', {
+        GObject: {registerClass: cls => cls}, St, Spinner: Actor, Extension: class {},
+        Clutter: {BinLayout: class {}, ActorAlign: {}},
+    });
+    const rows = new Actor(); const actions = new Actor();
+    actions.get_children = () => actions.children;
+    const hud = Object.assign(Object.create(LoginHud.prototype), {
+        _kicker: {}, _title: {}, _overall: {}, _overallProgressLabel: {}, _rows: rows, _actions: actions,
+        _expandedJobs: new Set(), _selectedTab: 'startup',
+        scheduleProgressFill() {}, _renderTabs() {}, _refreshElapsed() {}, _renderNotice() {},
+    });
+    hud.setStatus(normaliseStatus(document));
+    const find = actor => [actor, ...(actor.children ?? []).flatMap(find), ...(actor.child ? find(actor.child) : [])];
+    const all = find(rows);
+    return {
+        title: hud._title, actions: actions.children.map(actor => actor.label),
+        rows: rows.children.map(actor => actor.style_class),
+        notes: all.filter(actor => actor.style_class === 'login-hud-note'),
+        texts: all.map(actor => actor.text).filter(Boolean),
+        spinners: all.filter(actor => actor.style_class === 'login-hud-indeterminate').length,
+    };
+}
+
+const lastSave = (state, notes) => ({id: 'last-save', label: 'Last save', state,
+    message: state === 'failed' ? 'the disk is full' : '', notes});
+const study = (state, notes = []) => ({id: 'study', label: 'Study', state, message: '4 of 5 windows',
+    current: 4, total: 5, notes});
+
+test('a degraded restore is yellow with one line per step and no red', () => {
+    const view = renderStatus(lifecycleStartupDocument({operation_state: 'completed', overall_state: 'degraded',
+        stages: [study('degraded', ['Viber did not open']), lastSave('degraded', ['Steam did not answer'])]}));
+    assert.equal(view.title.text, 'Ready, but some steps did not happen');
+    assert.deepEqual(view.rows, ['login-hud-row login-hud-row-degraded', 'login-hud-row login-hud-row-degraded']);
+    assert.deepEqual(view.notes.map(label => label.text), ['Viber did not open', 'Steam did not answer']);
+    assert.ok(view.texts.includes('Last save') && view.texts.includes('Incomplete'));
+    assert.deepEqual(view.actions, ['OK']);
+});
+
+test('a ready restore is green', () => {
+    const view = renderStatus(lifecycleStartupDocument({operation_state: 'completed', overall_state: 'ready',
+        stages: [study('ready'), {...study('skipped'), id: 'games', label: 'Games'}]}));
+    assert.equal(view.title.text, 'Ready');
+    assert.deepEqual(view.notes, []);
+    assert.deepEqual(view.actions, ['OK']);
+});
+
+test('a running restore shows progress only, and a failed row alone is red', () => {
+    const running = renderStatus(lifecycleStartupDocument({stages: [study('running')]}));
+    assert.equal(running.title.text, 'Restoring workspace');
+    assert.deepEqual(running.rows, ['login-hud-row login-hud-row-running']);
+    assert.deepEqual(running.actions, ['Abort restoration', 'Run in background']);
+    const failed = renderStatus(lifecycleStartupDocument({operation_state: 'failed', overall_state: 'failed',
+        stages: [study('ready'), lastSave('failed', [])]}));
+    assert.equal(failed.title.text, 'Startup did not finish');
+    assert.equal(failed.title.style_class, 'login-hud-title login-hud-title-failed');
+    assert.ok(failed.texts.includes('the disk is full'));
+    assert.deepEqual(failed.actions, ['Show full error log', 'Close']);
+    for (const state of ['pending', 'waiting'])
+        assert.throws(() => renderStatus(lifecycleStartupDocument({stages: [study(state)]})), /unknown state/);
+});
+
+test('twenty long sentences of a row are all shown and wrapped', () => {
+    const notes = Array.from({length: 20}, (_value, index) => `Window ${index} ${'did not open '.repeat(14)}`.trim());
+    const view = renderStatus(lifecycleStartupDocument({operation_state: 'completed', overall_state: 'degraded',
+        stages: [study('degraded', notes)]}));
+    assert.deepEqual(view.notes.map(label => label.text), notes);
+    assert.ok(view.notes.every(label => label.clutter_text.line_wrap && label.clutter_text.ellipsize === 0));
 });
