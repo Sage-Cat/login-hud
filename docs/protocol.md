@@ -197,5 +197,7 @@ critical error.
 
 While its command runs, the dialog reads `switch-status.json` from
 `$XDG_RUNTIME_DIR/workspace-state/` once a second and shows it only when
-`started_at` is not older than the command's own start, in whole seconds. The
-command's answer is the result.
+`started_at` is not older than the start of the first running command, in whole
+seconds. The answers of the commands are the result. A degraded row without
+`notes` shows its `message`. A failed command shows its reason, taken from the
+report or from the `wsctl: ` line of its error output.

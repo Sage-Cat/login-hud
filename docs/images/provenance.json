@@ -5,7 +5,7 @@
   "virtual_monitor": "1400x1100, scale 1",
   "capture": "Shell.Screenshot panel area; no post-processing",
   "source_sha256": {
-    "extension.js": "977f098df5e7282d2dca4de0a28755cab13fc16cf8a2db75fcf332937e148daa",
+    "extension.js": "1760b976f8d3308c1436b409f5d94a3d166d0595cdd9702c049a53c787eb6bf5",
     "stylesheet.css": "aca6c5b8a16f149256184009f5ff3b8f74063a683adef313a8851d17ec1c2053",
     "scripts/screenshot-fixture.js": "bae16d8e22494b875c759af9301431303ce4c602b2cbc3dc780a5c6d784d4ecb"
   },

@@ -42,7 +42,8 @@ completed, non-failing startup; active work and failures are retained. A startup
 failure offers **Show full error log** and **Close**. Running startup offers
 **Abort restoration** and **Run in background**, and never grabs desktop input.
 While the HUD has keyboard focus, Escape does what a visible **Close** or **OK**
-does; it never aborts or hides running restoration.
+does, and while restoration runs what **Run in background** does; it never
+aborts. A red row changes these buttons only after the restoration ended.
 
 **Важливе** (Important) lists active blocker/critical incidents from the configured
 first-party inventory. Expand a row for safe diagnostic details. **Переглянуто**
@@ -78,11 +79,13 @@ result this opens what is missing.
 
 While the command runs, the dialog shows the progress of this switch, or says
 that a running procedure has to end first. Apply stays available; a later choice
-replaces the earlier one. Closing the dialog leaves the switch running. A switch
+replaces the earlier one. The result appears when the last command has ended and
+covers all of them: a later answer replaces an earlier row of the same
+workspace only. Closing the dialog leaves the switch running. A switch
 with every step done closes the dialog. Otherwise it stays open with one yellow
 line for each step that did not happen, or one red sentence when the system did
 not respond. If the dialog was closed, the top-bar icon marks the result until
-you open it. The list stays until the next Apply.
+you open it. The icon is red only when `wsctl` failed or did not answer. The list stays until the next Apply.
 
 The command is given seven minutes: the three-minute limit of a procedure and
 four more for a running one. The workspace list is limited to ten seconds. The
