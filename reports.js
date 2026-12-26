@@ -359,7 +359,7 @@ function elapsedSince(isoTimestamp) {
 }
 
 function displayState(value) {
-    return {running: 'In progress', ready: 'Ready', degraded: 'Incomplete',
+    return {running: 'Running', ready: 'Ready', degraded: 'Incomplete',
         failed: 'Failed', skipped: 'Skipped'}[value];
 }
 
