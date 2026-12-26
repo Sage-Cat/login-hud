@@ -78,7 +78,7 @@ test('startup abort failed write stays active and a later click can retry', () =
 
 test('startup abort refuses completed, cancelled, stale, expired and foreign operations', () => {
     for (const changes of [{overallState: 'ready', operationState: null}, {overallState: 'failed', operationState: null}, {cancelled: true},
-        {operationState: 'cancelled'}, {operationState: 'cancelling'}, {mode: 'other'},
+        {operationState: 'cancelled'}, {mode: 'other'},
         {sessionId: 'other'}, {operationId: null}, {operationContext: null},
         {operationContext: {boot_id: 'other'}}, {operationContext: {deadline: 0}}]) {
         const f = startupFixture();
@@ -244,7 +244,7 @@ test('category failure leaves abort and background available while startup coord
         assert.equal(f.extension._startupCanAutoDismiss(f.status), false);
         assert.equal(f.extension._requestStartupAbort(f.status), true);
         assert.equal(f.receipts.length, 1);
-        f.status.operationState = 'cancelling'; hud._renderActions(f.status);
+        hud._startupAbortPending = true; hud._renderActions(f.status);
         assert.equal(startupRestorationTerminal(f.status), false);
         assert.equal(children[0].label, 'Abort requested…'); assert.equal(children[0].reactive, false);
         assert.equal(children[1].label, 'Run in background'); assert.equal(children[1].reactive, true);
@@ -496,7 +496,6 @@ test('startup action actors rebuild for authority, pending, failure, log-target 
         status => ({...status, operationContext: {...status.operationContext, deadline: 2000}}),
         status => ({...status, operationId: 'b'.repeat(32)}),
         status => ({...status, sessionId: 'new-login'}),
-        status => ({...status, operationState: 'cancelling'}),
         status => ({...status, operationState: 'failed', overallState: 'failed', stages: [{state: 'failed'}]}),
         status => ({...status, errorLogPath: '/tmp/new-synthetic-error.log'}),
         status => ({...status, overallState: 'degraded', operationState: 'cancelled', cancelled: true}),

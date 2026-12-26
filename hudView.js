@@ -611,7 +611,7 @@ class LoginHud extends St.Widget {
             session: status.sessionId, operation: status.operationId, started: status.startedAt,
             context: status.operationContext,
             terminal: startupRestorationTerminal(status),
-            pending: Boolean(this._startupAbortPending || status.operationState === 'cancelling'),
+            pending: Boolean(this._startupAbortPending),
             failure: startupRestorationTerminal(status) &&
                 (status.overallState === 'failed' || status.stages.some(stage => stage.state === 'failed')),
             log: status.errorLogPath,
@@ -643,7 +643,7 @@ class LoginHud extends St.Widget {
         if (status.mode === 'startup') {
             const terminal = startupRestorationTerminal(status);
             if (!terminal) {
-                const pending = this._startupAbortPending || status.operationState === 'cancelling';
+                const pending = this._startupAbortPending;
                 const abort = new St.Button({
                     style_class: 'login-hud-button login-hud-button-cancel',
                     label: pending ? 'Abort requested…' : 'Abort restoration',

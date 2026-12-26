@@ -374,7 +374,7 @@ export default class LoginHudExtension extends Extension {
             context?.mode === 'startup' && context.operation_id === status.operationId &&
             context.boot_id === this._bootId && context.login_generation === this._currentSessionId &&
             context.deadline > GLib.get_monotonic_time() / 1000000 &&
-            !startupRestorationTerminal(status) && status.operationState !== 'cancelling';
+            !startupRestorationTerminal(status);
     }
 
     _requestStartupAbort(status) {
@@ -625,8 +625,7 @@ export default class LoginHudExtension extends Extension {
                 this._lastGoodStatus = parsed;
                 this._loadAlerts();
                 this._loadGcProfiles();
-                this._startupAbortPending = !startupRestorationTerminal(parsed) &&
-                    (parsed.operationState === 'cancelling' || this._startupAbortMatches(parsed));
+                this._startupAbortPending = !startupRestorationTerminal(parsed) && this._startupAbortMatches(parsed);
                 if (parsed.showOnStartup || this._startupReopened) {
                     this._installHudChrome();
                     this._hud.setStatus(parsed);

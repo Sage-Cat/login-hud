@@ -131,11 +131,10 @@ Abort restoration atomically writes `startup-abort.json` with `schema_version: 1
 `mode: "startup"`, `session_id`, `operation_id`, the exact six-field startup
 `operation_context`, and ISO 8601 `requested_at`. The coordinator validates the
 complete operation identity before stopping remaining restoration work. It
-publishes `operation_state: "cancelling"`, then `"cancelled"` with `cancelled: true`
-and truthful degraded status. Already opened applications remain preserved. Explicit startup `operation_state`
-`running` or `cancelling` keeps active controls available even if a category has
-already made `overall_state` failed or degraded; completed/failed/cancelled
-operation states are terminal. Legacy reports without that lifecycle state use
+publishes `operation_state: "cancelled"` with `cancelled: true` and a truthful
+degraded status. Opened applications stay open. `operation_state: "running"`
+keeps the controls available even if a category has already made `overall_state`
+failed or degraded; completed, failed and cancelled are terminal. Legacy reports without that lifecycle state use
 the overall state.
 The HUD displays a pending request until backend status confirms the result;
 a failed receipt write leaves restoration active and permits a retry. This file

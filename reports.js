@@ -230,8 +230,7 @@ function groupStages(stages) {
 function startupRestorationTerminal(status) {
     // A category failure does not finish the coordinator's remaining work.
     return status.cancelled || ['completed', 'failed', 'cancelled'].includes(status.operationState) ||
-        (!['running', 'cancelling'].includes(status.operationState) &&
-            TERMINAL_STATES.has(status.overallState));
+        (status.operationState !== 'running' && TERMINAL_STATES.has(status.overallState));
 }
 
 function operationContext(raw, mode, operationId) {
