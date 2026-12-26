@@ -30,11 +30,11 @@ function workspaceMessage(value) {
 // wsctl writes provider progress to stderr and its error last, as "wsctl: <reason>".
 function commandError(stderr) {
     const lines = text(stderr).split('\n');
-    let start = lines.findLastIndex(line => line.startsWith('wsctl: '));
+    const start = lines.findLastIndex(line => line.startsWith('wsctl: '));
+    // Without that line the last one is only progress.
     if (start < 0)
-        start = lines.findLastIndex(line => line.trim().length > 0);
-    const message = start < 0 ? '' : lines.slice(start).join(' ');
-    return workspaceMessage(message.startsWith('wsctl: ') ? message.slice('wsctl: '.length) : message);
+        return 'wsctl ended without an answer';
+    return workspaceMessage(lines.slice(start).join(' ').slice('wsctl: '.length));
 }
 
 // One sentence for each step that surely did not happen.
@@ -95,7 +95,8 @@ function normalizeSwitchStatus(value) {
         rows: value.rows.slice(0, 128).map(row => {
             check(STATES.has(row?.state));
             return {
-                label: workspaceMessage(row.label), state: row.state, message: workspaceMessage(row.message),
+                id: text(row.id), label: workspaceMessage(row.label), state: row.state,
+                message: workspaceMessage(row.message),
                 fraction: row.total > 0 ? fraction(row.current / row.total) : null,
                 notes: normalizeNotes(row.notes),
             };
@@ -121,11 +122,18 @@ function switchOutcome(code, stdout, stderr) {
     else if (result && !report)
         reason = 'Workspace State returned an unreadable result.';
     else if (!result || report.state === 'failed')
-        reason = (report?.state === 'failed' && report.message) || commandError(stderr) ||
-            'Workspace State stopped without an answer.';
-    const notes = (report?.rows ?? []).filter(row => row.state === 'degraded')
-        .flatMap(row => row.notes.map(note => `${row.label}: ${note}`));
-    return {critical: reason && `The switch did not finish: ${reason}`, notes};
+        reason = (report?.state === 'failed' && report.message) || commandError(stderr);
+    // The yellow lines of every workspace that took part, keyed by its id.
+    const rows = (report?.rows ?? []).filter(row => row.state !== 'skipped').map(row => ({
+        id: row.id,
+        lines: row.state !== 'degraded' ? [] :
+            (row.notes.length ? row.notes : [row.message || 'not everything was done'])
+                .map(note => `${row.label}: ${note}`),
+    }));
+    // A degraded answer is never shown as green.
+    if (!reason && (code === 3 || report.state === 'degraded') && !rows.some(row => row.lines.length))
+        rows.push({id: '', lines: [report?.message || 'Some steps of the switch did not happen.']});
+    return {critical: reason && `The switch did not finish: ${reason}`, rows};
 }
 
 function lifecycleStateLabel(state) {

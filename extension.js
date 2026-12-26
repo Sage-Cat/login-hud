@@ -862,6 +862,7 @@ class WorkspaceSwitchMenu {
         this._job = null;
         this._result = null;
         this._unseen = '';
+        this._listFailed = false;
         this._manageView = 0;
         this._listError = '';
         this._switchFile = Gio.File.new_for_path(GLib.build_filenamev([
@@ -1193,13 +1194,13 @@ class WorkspaceSwitchMenu {
         }
         // The icon marks only a running switch or a result not seen yet;
         // otherwise the name stands alone.
-        const result = busy ? '' : this._listError ? 'critical' : this._unseen;
+        const result = busy ? '' : this._listFailed ? 'critical' : this._unseen;
         this._icon.visible = busy || Boolean(result);
         this._icon.icon_name = busy ? 'content-loading-symbolic' : 'dialog-warning-symbolic';
         this._icon.style_class = 'system-status-icon workspace-indicator-icon' +
             (result ? ` workspace-result-${result}` : '');
         const message = busy ? this._progressText() : this._listError ||
-            (result === 'critical' ? this._result.critical :
+            (result === 'critical' ? this._result.critical[0] :
                 result && 'Some steps of the switch did not happen. Open Manage to see them.');
         this._button.accessible_name = message ? `${base} — ${message}` : base;
     }
@@ -1310,6 +1311,7 @@ class WorkspaceSwitchMenu {
         this._syncAll();
         let report = null;
         let error = '';
+        let failed = false;
         try {
             const {stdout, stderr, code} = await this._run(['list', '--json'], '10s', request);
             if (code === 127)
@@ -1317,10 +1319,11 @@ class WorkspaceSwitchMenu {
             if (code === 124 || code === 137)
                 throw new Error('Workspace State did not answer the workspace list in time.');
             if (code !== 0)
-                throw new Error(commandError(stderr) || 'Workspace State did not answer the workspace list.');
+                throw new Error(commandError(stderr));
             report = normalizeLifecycleList(JSON.parse(stdout));
         } catch (failure) {
             error = workspaceMessage(failure.message);
+            failed = true;
         }
         if (!this._button || this._listRequest !== request)
             return;
@@ -1333,6 +1336,7 @@ class WorkspaceSwitchMenu {
             error = 'No named workspaces are configured.';
         const usable = report?.enabled ? report : null;
         this._listError = error;
+        this._listFailed = failed;
         this._rowsData = usable?.workspaces ?? [];
         this._profiles = usable?.profiles ?? [];
         this._profileWorkspaces = usable?.profileWorkspaces ?? new Map();
@@ -1383,36 +1387,51 @@ class WorkspaceSwitchMenu {
         const choices = this._choices();
         if (!choices.length)
             return;
-        this._stopJob();
-        // Times in the status file have whole seconds.
-        const job = this._job = {view: this._manageView, started: Math.floor(Date.now() / 1000) * 1000, status: null};
+        // A further Apply joins the running switch: the answers of all commands
+        // make one result.
+        const job = this._job ??= this._startJob();
+        job.view = this._manageView;
+        job.pending++;
         this._result = null;
         this._unseen = '';
         this._recordChoices();
-        job.timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
-            this._readSwitchStatus(job);
-            return GLib.SOURCE_CONTINUE;
-        });
         this._syncAll();
         let outcome;
         try {
             const {stdout, stderr, code} = await this._run(['apply', ...choices], WORKSPACE_APPLY_TIMEOUT);
             outcome = switchOutcome(code, stdout, stderr);
         } catch (error) {
-            outcome = {critical: `The switch did not finish: ${workspaceMessage(error.message)}`, notes: []};
+            outcome = {critical: `The switch did not finish: ${workspaceMessage(error.message)}`, rows: []};
         }
-        // A later Apply owns the view; its command reports the newest choices.
         if (!this._button || this._job !== job)
             return;
+        // A later answer replaces an earlier row of the same workspace only.
+        for (const row of outcome.rows)
+            job.rows.set(row.id || Symbol('answer'), row.lines);
+        if (outcome.critical)
+            job.critical.add(outcome.critical);
+        if (--job.pending)
+            return;
         this._stopJob();
-        this._result = outcome;
-        const result = outcome.critical ? 'critical' : outcome.notes.length ? 'note' : '';
+        this._result = {critical: [...job.critical], notes: [...job.rows.values()].flat()};
+        const result = this._result.critical.length ? 'critical' : this._result.notes.length ? 'note' : '';
         if (!this._manage?.open)
             this._unseen = result;
         else if (!result && job.view === this._manageView && !this._profilePicked && !this._edits.size)
             this._hideManage();
         this._syncAll();
         await this._loadList();
+    }
+
+    _startJob() {
+        // Times in the status file have whole seconds.
+        const job = {started: Math.floor(Date.now() / 1000) * 1000, status: null,
+            pending: 0, rows: new Map(), critical: new Set()};
+        job.timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+            this._readSwitchStatus(job);
+            return GLib.SOURCE_CONTINUE;
+        });
+        return job;
     }
 
     _stopJob() {
@@ -1783,7 +1802,7 @@ class WorkspaceSwitchMenu {
             add('progress-line', (this._job.status?.rows ?? []).filter(row => row.state !== 'skipped')
                 .map(row => `${row.label}: ${row.message || (row.state === 'running' ? 'in progress' : 'done')}`));
         } else if (this._result) {
-            add('critical', [this._result.critical]);
+            add('critical', this._result.critical);
             add('note', this._result.notes);
         }
         if (this._lastSave) {

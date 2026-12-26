@@ -67,6 +67,8 @@ class LoginHud extends St.Widget {
             style_class: 'login-hud-overall',
             text: 'Waiting for session status…',
         });
+        this._overall.clutter_text.line_wrap = true;
+        this._overall.clutter_text.ellipsize = 0;
         this._overallProgressLabel = new St.Label({
             style_class: 'login-hud-overall-progress-label',
             text: 'Overall progress 0%',
@@ -123,11 +125,17 @@ class LoginHud extends St.Widget {
     }
 
     _onPanelKey(event) {
-        // Escape does what the visible Close or OK button does, and nothing else.
-        if (event.get_key_symbol() !== Clutter.KEY_Escape ||
-            !this._actions.get_children().some(actor => actor._loginHudAction === 'close'))
+        // Escape closes the HUD: with Close or OK after the restore, and like
+        // Run in background while it runs. It never aborts.
+        if (event.get_key_symbol() !== Clutter.KEY_Escape)
             return Clutter.EVENT_PROPAGATE;
-        this._onCloseRequested?.();
+        const has = action => this._actions.get_children().some(actor => actor._loginHudAction === action);
+        if (has('close'))
+            this._onCloseRequested?.();
+        else if (has('startup-background'))
+            this._onBackgroundRequested?.();
+        else
+            return Clutter.EVENT_PROPAGATE;
         return Clutter.EVENT_STOP;
     }
 
@@ -145,8 +153,11 @@ class LoginHud extends St.Widget {
         this._transportNotice = '';
         this._kicker.text = 'SESSION / STARTUP TELEMETRY';
         const stopped = status.cancelled || status.operationState === 'cancelled';
+        const failed = status.stages.filter(stage => stage.state === 'failed');
+        const onlySave = failed.length === 1 && failed[0].id === 'last-save' && status.stages.length > 1 &&
+            status.stages.every(stage => stage === failed[0] || ['ready', 'skipped'].includes(stage.state));
         this._title.text = stopped ? 'Restoration stopped' : {
-            failed: 'Startup did not finish',
+            failed: onlySave ? 'The last save failed' : 'Startup did not finish',
             degraded: 'Ready, but some steps did not happen',
             ready: 'Ready', skipped: 'Ready',
         }[status.overallState] ?? 'Restoring workspace';
@@ -449,7 +460,7 @@ class LoginHud extends St.Widget {
             vertical: true,
         });
         const expanded = this._expandedJobs.has(stage.id);
-        const headingContent = new St.BoxLayout({style_class: 'login-hud-row-heading'});
+        const headingContent = new St.BoxLayout({style_class: 'login-hud-row-heading', x_expand: true});
         const expander = new St.Icon({
             style_class: 'login-hud-row-expander',
             icon_name: expanded ? 'pan-down-symbolic' : 'pan-end-symbolic',
@@ -491,20 +502,17 @@ class LoginHud extends St.Widget {
         });
         row.add_child(heading);
 
-        if (stage.message) {
-            row.add_child(new St.Label({
-                style_class: 'login-hud-row-message',
-                text: stage.message,
-            }));
-        }
-
         // Steps that surely did not happen stay visible without expanding.
-        for (const note of stage.notes) {
-            const line = new St.Label({style_class: 'login-hud-note', text: note});
+        const addLine = (style, text) => {
+            const line = new St.Label({style_class: style, text});
             line.clutter_text.line_wrap = true;
             line.clutter_text.ellipsize = 0;
             row.add_child(line);
-        }
+        };
+        if (stage.message)
+            addLine('login-hud-row-message', stage.message);
+        for (const note of stage.notes)
+            addLine('login-hud-note', note);
 
         if (stage.fraction !== null) {
             const track = new St.Widget({
@@ -604,7 +612,8 @@ class LoginHud extends St.Widget {
             context: status.operationContext,
             terminal: startupRestorationTerminal(status),
             pending: Boolean(this._startupAbortPending || status.operationState === 'cancelling'),
-            failure: status.overallState === 'failed' || status.stages.some(stage => stage.state === 'failed'),
+            failure: startupRestorationTerminal(status) &&
+                (status.overallState === 'failed' || status.stages.some(stage => stage.state === 'failed')),
             log: status.errorLogPath,
         }) : null;
         if (startupKey !== null && startupKey === this._startupActionKey)
@@ -654,11 +663,13 @@ class LoginHud extends St.Widget {
                 this._actions.add_child(background);
                 if (!abort.reactive)
                     this._primaryAction = background;
-            } else if (!hasFailure) {
-                this._addCloseButton('OK', true);
-            }
-            if (!hasFailure)
+                // While the restore runs, a red row changes nothing here.
                 return;
+            }
+            if (!hasFailure) {
+                this._addCloseButton('OK', true);
+                return;
+            }
         }
 
         if (hasFailure) {
