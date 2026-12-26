@@ -23,7 +23,7 @@ package "Private per-user files" {
   artifact "alerts.json\ngc-profiled/status.json" as Reports
 }
 package "Separate producers" {
-  component "Workspace coordinator\noperation ownership\ncheckpoint verification / recovery" as Coordinator
+  component "Workspace coordinator\noperation ownership\nsaving and restoring" as Coordinator
   component "Application restore / capture adapters" as Adapters
   component "Owned-system collector\nand cleanup scheduler" as Collectors
 }
@@ -34,7 +34,7 @@ Coordinator --> Status : atomic replacement
 Status --> HUD : directory monitor + validation
 HUD --> Markers : abort request / dismissal
 Markers --> Coordinator : exact operation-bound request
-Coordinator --> Adapters : restore / verify / checkpoint
+Coordinator --> Adapters : restore / save
 Collectors --> Reports : bounded status reports
 Reports --> HUD : startup tabs only
 

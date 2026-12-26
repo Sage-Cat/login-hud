@@ -1,7 +1,7 @@
 # Architecture
 
 Login HUD is the startup presentation layer. Workspace-state owns
-operation lifecycle, restoration, checkpoint verification, and recovery; the
+operation lifecycle, saving and restoration; the
 cleanup scheduler and incident collector own their independent reports.
 
 ![Component architecture and startup evidence](architecture.svg)
@@ -35,20 +35,14 @@ shell execution.
 ## Workspace lifecycle presentation
 
 The workspace indicator uses GNOME's native read-only workspace inventory for
-navigation. With a configured lifecycle it obtains the panel's current profile
-through a cancellable asynchronous list at startup and after coalesced changes
-to the configuration, profile or workspace state records. The validated list
-is authoritative; file notifications only request a refresh. Navigation does
-not invoke the CLI, and an idle profile requires no polling. Manage probes the lifecycle CLI through a cancellable asynchronous
-subprocess and validates its structured response. Each custom workspace row
-uses GNOME Shell's native slider with three discrete positions, accessible state
-labels and keyboard selection. Pending UI choices are keyed by stable workspace
-IDs. Only explicit Apply submits state changes or a desktop profile. An enabled workspace lifecycle manager owns permanent slots, session
-restoration and runtime evidence. The Shell extension renders reported desired
-and observed state, never treats it as permission to manipulate processes.
-Legacy controls remain available for explicitly disabled or older backends. A
-failed lifecycle request cannot trigger a legacy operation. The CLI contract is
-in [Workspace management CLI](protocol.md#workspace-management-cli).
+navigation. With a configured lifecycle it obtains the current profile through a
+cancellable asynchronous list at startup and after coalesced changes to the
+configuration, profile, last-save and workspace state files. File notifications
+only request a refresh. Each custom workspace row uses GNOME Shell's native
+slider with three discrete positions. Apply starts one asynchronous command with
+all choices and shows its progress and answer. Workspace State decides what
+happens to apps and windows; the CLI contract is in
+[Workspace management CLI](protocol.md#workspace-management-cli).
 
 ## Shutdown
 

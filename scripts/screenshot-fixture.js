@@ -41,10 +41,10 @@ export default class DocumentationFixture extends Extension {
             const stages = [
                 ['shell', 'GNOME and displays', 'ready', 'Display layout and workspaces are ready', 1],
                 ['terminals', 'Terminals and pane layout', 'ready', '3 terminal windows restored', 1],
-                ['browsers', 'Browser windows', 'running', 'Verified 2 of 3 browser windows', 2 / 3],
+                ['browsers', 'Browser windows', 'running', '2 of 3 browser windows', 2 / 3],
                 ['editors', 'Editor projects', 'running', 'Reopening the documentation project', .5],
-                ['files', 'File manager', 'waiting', 'Waiting for a shared folder', null],
-                ['drives', 'Cloud drives', 'pending', 'Starts after workspace restoration', null],
+                ['files', 'File manager', 'degraded', '1 of 2 windows', 1, ['The shared folder window did not open']],
+                ['drives', 'Cloud drives', 'running', 'Mounting cloud drives', null],
             ];
             const status = {
                 schema_version: 1, mode: 'startup',
@@ -52,7 +52,7 @@ export default class DocumentationFixture extends Extension {
                 started_at: new Date(Date.now() - 24000).toISOString(), updated_at: now,
                 overall_state: 'running', overall_message: 'Your workspace is being restored',
                 error_log_path: GLib.build_filenamev([directory, 'synthetic-example.txt']),
-                stages: stages.map(([id, label, state, message, fraction]) => ({id, label, state, message, fraction,
+                stages: stages.map(([id, label, state, message, fraction, notes]) => ({id, label, state, message, fraction, notes,
                     events: [{at: earlier, state: 'running', message: 'Read the saved window recipe'},
                         {at: now, state, message}]})),
             };

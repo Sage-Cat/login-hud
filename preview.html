@@ -246,7 +246,7 @@
 
     function finishStartupDemo() {
       document.querySelectorAll('.row').forEach((row, index) => {
-        row.classList.remove('running', 'pending');
+        row.classList.remove('running');
         row.classList.add('ready');
         row.querySelector('.icon').textContent = '✓';
         row.querySelector('.state').textContent = 'Ready';
@@ -276,12 +276,12 @@
         ['ready', 'GNOME Wayland session', 'Ready', 'Wayland session is active (wayland-0)'],
         ['ready', 'NVIDIA display handoff', 'Ready', 'Displays and workspace topology are stable'],
         ['ready', 'tmux-resurrect', 'Ready', 'Canonical tmux state restored'],
-        ['ready', 'Alacritty and tmux sessions', 'Ready', 'Four terminal windows verified'],
+        ['ready', 'Alacritty and tmux sessions', 'Ready', 'Four terminal windows restored'],
         ['running', 'Codex conversations', 'Running', 'Reconnecting saved conversation panes'],
-        ['running', 'Chrome workspaces', 'Running', 'Placing restored browser windows'],
-        ['pending', 'Workspace restoration', 'Pending', 'Waiting for application placement'],
+        ['running', 'Chrome workspaces', 'Running', 'Restoring browser windows'],
+        ['running', 'Editor projects', 'Running', 'Reopening the documentation project'],
       ];
-      const icons = {ready: '✓', running: '◉', pending: '›'};
+      const icons = {ready: '✓', running: '◉'};
       document.querySelector('.rows').innerHTML = stages.map(([kind, name, state, message]) => `
         <div class="row ${kind}">
           <div class="heading"><span class="icon">${icons[kind]}</span><span class="name">${name}</span><span class="state">${state}</span></div>
@@ -297,11 +297,11 @@
             <div class="substep"><span>✓</span><strong>Google Drive</strong><span>Ready</span></div>
             <div class="substep"><span>✓</span><strong>Nextcloud drive</strong><span>Ready</span></div>
             <div class="substep"><span>◉</span><strong>Proton Drive</strong><span>Running</span></div>
-            <div class="substep"><span>›</span><strong>Metadata warm-up</strong><span>Pending</span></div>
+            <div class="substep"><span>◉</span><strong>Metadata warm-up</strong><span>Running</span></div>
             <div class="detail-title">ACTIVITY LOG</div>
-            <div class="log-line">08:14:27 · Google Drive · ready · Mount verified</div>
-            <div class="log-line">08:14:29 · Nextcloud drive · ready · Mount verified</div>
-            <div class="log-line">08:14:31 · Proton Drive · running · Waiting for mount visibility</div>
+            <div class="log-line">08:14:27 · Google Drive · ready · Mounted</div>
+            <div class="log-line">08:14:29 · Nextcloud drive · ready · Mounted</div>
+            <div class="log-line">08:14:31 · Proton Drive · running · Mounting</div>
           </div>
         </div>`;
       document.querySelector('.actions').innerHTML = '<span class="esc">Demo control · no commands are executed</span><button id="demo-finish" type="button">Finish sample run</button>';

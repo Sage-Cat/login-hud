@@ -1,34 +1,30 @@
 {
   "method": "GNOME Shell headless Wayland, private session bus, synthetic telemetry",
   "gnome_shell": "GNOME Shell 46.0",
-  "extension_version": 18,
+  "extension_version": 19,
   "virtual_monitor": "1400x1100, scale 1",
   "capture": "Shell.Screenshot panel area; no post-processing",
   "source_sha256": {
-    "extension.js": "0af8d357a54f9ba8e542cfdb3e2f20f55f2c56d4e4dfade6a222cb0b41cac051",
-    "stylesheet.css": "e09442c07d6c8311cc6856ef3e89052997b63cfd5d4d2f4c0c63e811810735ca",
-    "scripts/screenshot-fixture.js": "f3b7acdac5249aabd5b0b0ac6cf93d64e1cf718df415ac3aaac2b085ed90ad07"
+    "extension.js": "977f098df5e7282d2dca4de0a28755cab13fc16cf8a2db75fcf332937e148daa",
+    "stylesheet.css": "aca6c5b8a16f149256184009f5ff3b8f74063a683adef313a8851d17ec1c2053",
+    "scripts/screenshot-fixture.js": "bae16d8e22494b875c759af9301431303ce4c602b2cbc3dc780a5c6d784d4ecb"
   },
   "scenes": [
     {
       "scene": "startup",
-      "file": "startup.png",
-      "modal": false
+      "file": "startup.png"
     },
     {
       "scene": "details",
-      "file": "details.png",
-      "modal": false
+      "file": "details.png"
     },
     {
       "scene": "alerts",
-      "file": "alerts.png",
-      "modal": false
+      "file": "alerts.png"
     },
     {
       "scene": "gc",
-      "file": "gc.png",
-      "modal": false
+      "file": "gc.png"
     }
   ]
 }

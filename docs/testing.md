@@ -61,19 +61,11 @@ see the [capture guide](screenshots.md).
 ### Workspace lifecycle controls
 
 `tests/workspace-switches.mjs` executes the actual extension source against a
-mock GNOME Shell and asynchronous subprocess transport. It covers lifecycle and
-legacy discovery, fail-closed malformed enabled replies, discrete slider
-snapping, final drag selection, keyboard and accessible value changes, all six
-directed lifecycle choices and explicit partial reconciliation, cancelled
-drags, unknown-state presentation, park-first ordering and the verified
-replacement exception, compact all-parked rejection, permanent slot and older
-report compatibility, profile selection, ordered member-only lists and
-membership validation, read-only profile membership after failed list refresh,
-Overview animation completion and cancellation before subprocess launch,
-submission and bounded partial failure details, verified owned
-unit presentation, busy gating, post-command observed-state verification,
-preservation of GNOME slot order, and stale
-read/queue cleanup when the dialog or extension is destroyed. Existing legacy
-workspace-switch regressions continue to run. `make release-artifacts` also
-checks syntax, ESLint, package contents and the release checksum. These checks
-do not activate Shell code or measure a live workspace's resource usage.
+mock GNOME Shell and asynchronous subprocess transport. It covers the version 2
+list, sliders and drags, one `apply` command for several choices, profile versus
+single workspaces, progress of the current run only, Apply during a restore or
+switch, yellow results, each critical ending, the last-save lines, long lists
+and cleanup. `tests/startup-controls.mjs` covers the HUD colours. In Workspace
+State, `run_hud_headless.py --workspace-lifecycle` exercises the dialog with a
+synthetic `wsctl` in a private GNOME Shell and saves screenshots. These checks
+do not activate Shell code.

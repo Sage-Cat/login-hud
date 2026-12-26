@@ -6,7 +6,7 @@ through `Shell.Screenshot`; no image editing or compositing is applied.
 
 ## Startup restoration
 
-Completed, running, waiting, and pending jobs remain distinct. Startup does not
+Completed, running and incomplete jobs remain distinct. Startup does not
 acquire a modal grab.
 
 ![Startup restoration](images/startup.png)

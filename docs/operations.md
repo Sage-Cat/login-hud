@@ -31,8 +31,9 @@ uses this for later logins during the same OS boot.
 
 The **Відновлення** (Restoration) tab shows jobs in producer order. Click a job to
 expand its substeps and recent activity. A numeric fraction or count produces a
-progress bar; unknown progress uses an indeterminate indicator. Waiting means
-that a dependency has not completed, rather than a verified success.
+progress bar; unknown progress uses an indeterminate indicator. A yellow row
+lists, one line each, the steps that surely did not happen. The **Last save** row
+does the same for the last save. Only a critical error is red.
 
 Once startup jobs finish without failure, **OK** dismisses the panel. The private
 dismissal marker binds to that session and start time, so re-enabling the
@@ -64,70 +65,30 @@ coordinator, not by this extension.
 
 ## Workspace management
 
-Open the named workspace menu and select **Manage…**. When lifecycle mode is
-enabled, each stable workspace ID has a compact row with its name. The slider
-and state choices appear in Custom workspaces. Inspect the backend's desired
-and observed states, runtime and checkpoint evidence with `wsctl lifecycle list`
-when diagnosing an incomplete transition.
+Open the named workspace menu and select **Manage…**. Select a desktop profile
+and click **Apply**, or select **Custom workspaces**, move sliders to
+**Active**, **Background** or **Parked** and click **Apply**. The pointer snaps to
+the closest position and a drag chooses on release; the state labels are
+clickable, and a focused slider supports arrow keys and Home/End.
 
-Select **Custom workspaces** and move each slider to **Active**, **Background**,
-or **Parked**, then click **Apply**. The pointer snaps to the closest of three
-positions. Dragging stages only the final stop on release. The state labels
-are clickable, and a focused slider supports arrow keys and Home/End. Rows
-left untouched do not start operations. Select the current stop of an
-incomplete row with the pointer, label or Space to queue a retry. The selected
-label shows `retry queued`. Select it again to cancel. Returning a changed
-choice to its original desired state cancels the edit. An idle partial Active
-or Background workspace can be explicitly reconciled with a same-state retry.
-Retry its original state before changing between Active and Background.
-Parking normally runs before background and activation steps. In compact mode,
-if all currently visible GNOME slots would be removed, Apply first verifies a
-selected replacement workspace and its native slot. Apply is disabled if no
-replacement is selected or all logical workspaces would be parked. If no
-replacement is verified, departing workspaces remain open. Permanent slots
-remain available when parked and permit every logical workspace to be parked.
-A row with an unknown desired state hides the slider
-until the backend can read and verify its state. Select a named
-desktop profile and click **Apply** to submit it as one operation. The list
-shows only its Active and Background workspace names in configured order.
-Older backends may report no membership. The profile remains selectable.
-Choose **Custom workspaces** at the end of the profile list to discard the profile selection and edit rows again.
-A busy backend disables all choices; the existing bounded status refresh waits
-for it to become idle. Closing the dialog, selecting a named profile or becoming
-busy cancels an unfinished drag. A failed or partial operation keeps its summary
-and refreshes authoritative state. A failed named profile stays selected with
-its refreshed member list. Reselect it explicitly to enable another Apply.
-If the state refresh fails, the last known profile remains visible with an
-error and disabled controls. Reopen Manage to refresh before selecting again.
-A transition waits for Overview to finish closing before submitting each step.
-Closing Manage during this wait cancels unsubmitted work.
-A compatible backend publishes the current profile phase and workspace,
-processed target count, verified, blocked and failed totals, and known substep
-counters. The progress bar shows the proportion of workspace targets
-processed. A completed bar still requires the final profile verification.
-Closing and reopening Manage during an accepted operation retains progress.
-A partial profile summary includes up to
-three failed workspace names and bounded backend details in Manage. A successful
-lifecycle operation closes the dialog only when its receipt and a refreshed idle list verify the
-exact requested states. Reopening Manage during an operation preserves result
-verification and keeps the reopened dialog visible. A busy result is checked
-again through the existing bounded status refresh. A missing or inconsistent
-receipt stops unsubmitted steps and refreshes the state before any retry. Cancel discards unsubmitted
-selections. Close during an accepted operation leaves it running. Destroying
-the dialog or disabling the extension cancels pending list reads and starts
-no further queued steps. Lifecycle mutations use the backend’s operational
-deadlines without a HUD-imposed execution timeout. List commands remain bounded
-by a ten-second timeout with a five-second termination grace period and reject
-lifecycle output over 2,097,152 characters after asynchronous collection.
+The dialog submits only what you chose, in one command: the profile you clicked,
+or the sliders you moved. A moved slider is submitted even if it ends where it
+started, and a profile can be chosen again although it is current. After a red
+result this opens what is missing.
 
-The manager only calls the documented fixed `wsctl` argv asynchronously.
-Workspace State decides safety, ownership, and the effect of activation or
-parking. The UI does not change the GNOME slot count, send process signals, or
-execute commands read from a report. The ordinary workspace menu continues to
-navigate the native GNOME slots. Its legacy switch controls are used only with an
-older backend that lacks the lifecycle subcommand or an explicitly disabled
-lifecycle. An enabled backend error needs attention; it never triggers a legacy
-operation.
+While the command runs, the dialog shows the progress of this switch, or says
+that a running procedure has to end first. Apply stays available; a later choice
+replaces the earlier one. Closing the dialog leaves the switch running. A switch
+with every step done closes the dialog. Otherwise it stays open with one yellow
+line for each step that did not happen, or one red sentence when the system did
+not respond. If the dialog was closed, the top-bar icon marks the result until
+you open it. The list stays until the next Apply.
+
+The command is given seven minutes: the three-minute limit of a procedure and
+four more for a running one. The workspace list is limited to ten seconds. The
+UI does not change the GNOME slot count, send process signals or execute
+commands read from a report. The ordinary workspace menu keeps navigating the
+native GNOME slots, with or without Workspace State.
 
 ## Verify installed and running versions
 
