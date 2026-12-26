@@ -3,14 +3,13 @@ const STATUS_DIRECTORY = 'workspace-state';
 const STATUS_FILENAME = 'login-hud-status.json';
 const ALERTS_FILENAME = 'alerts.json';
 const GC_STATUS_FILENAME = 'status.json';
+const SWITCH_STATUS_FILENAME = 'switch-status.json';
 const DISMISSED_FILENAME = 'startup-hud-dismissed.json';
 const SESSION_MANAGER_NAME = 'org.gnome.SessionManager';
 const DBUS_NAME = 'org.freedesktop.DBus';
 const DBUS_PATH = '/org/freedesktop/DBus';
 const DBUS_INTERFACE = 'org.freedesktop.DBus';
-const STATES = new Set([
-    'pending', 'waiting', 'running', 'ready', 'degraded', 'failed', 'skipped',
-]);
+const STATES = new Set(['running', 'ready', 'degraded', 'failed', 'skipped']);
 const TERMINAL_STATES = new Set(['ready', 'degraded', 'failed', 'skipped']);
 const STALE_STARTUP_PRESENTATION_MS = 5 * 60 * 1000;
 const GC_STALE_AFTER_MS = 30 * 1000;
@@ -38,108 +37,103 @@ function commandError(stderr) {
     return workspaceMessage(message.startsWith('wsctl: ') ? message.slice('wsctl: '.length) : message);
 }
 
-function normalizeWorkspaceList(value) {
-    if (!Array.isArray(value?.workspaces))
-        throw new Error('Workspace State returned an invalid workspace list.');
-
-    const names = new Set();
-    const workspaces = value.workspaces.map(workspace => {
-        const {name, state, target, detail, primary} = workspace ?? {};
-        if (typeof name !== 'string' || !name.trim() || /[\p{Cc}\p{Bidi_Control}]/u.test(name) ||
-            names.has(name) || !['on', 'off', 'partial'].includes(state) ||
-            (target !== undefined && !['on', 'off'].includes(target)) ||
-            (primary !== undefined && typeof primary !== 'boolean'))
-            throw new Error('Workspace State returned an invalid workspace row.');
-        names.add(name);
-        return {name, state, target, detail: workspaceMessage(detail), primary: primary === true};
-    });
-    return {workspaces, busy: value.busy === true};
+// One sentence for each step that surely did not happen.
+function normalizeNotes(value) {
+    return Array.isArray(value) ? value.map(workspaceMessage).filter(Boolean).slice(0, 20) : [];
 }
 
 // Lifecycle IDs are the backend's stable identifiers, never GNOME indices or
 // arbitrary command arguments. A malformed enabled report must fail closed.
 const LIFECYCLE_STATES = ['active', 'background', 'parked'];
 const LIFECYCLE_ID = /^[a-z][a-z0-9_-]{0,47}$/;
-const LIFECYCLE_OBSERVED = [...LIFECYCLE_STATES, 'partial', 'unknown'];
-const LIFECYCLE_PHASES = ['idle', 'parking', 'opening', 'prioritizing'];
-const PROFILE_PROGRESS_FILENAME = 'profile.json';
-const PROFILE_PROGRESS_MAX_BYTES = 2 * 1024 * 1024;
 
 function normalizeLifecycleList(value) {
-    if (value?.version !== 1 || typeof value.enabled !== 'boolean' || typeof value.busy !== 'boolean' ||
-        (value.compact_workspaces !== undefined && typeof value.compact_workspaces !== 'boolean') ||
-        !Array.isArray(value.workspaces) || value.workspaces.length > 128 ||
-        !Array.isArray(value.profiles) || value.profiles.length > 64)
-        throw new Error('Workspace State returned an invalid lifecycle list.');
+    const check = valid => {
+        if (!valid)
+            throw new Error('Workspace State returned an invalid workspace list.');
+    };
+    check(value?.version === 2 && typeof value.enabled === 'boolean' && typeof value.busy === 'boolean');
+    if (!value.enabled)
+        return {enabled: false};
+    const {workspaces, profiles, profile_workspaces: members, current_profile: current, last_save: save} = value;
+    check(Array.isArray(workspaces) && workspaces.length <= 128 &&
+        Array.isArray(profiles) && profiles.length <= 64 && members && typeof members === 'object');
     const ids = new Set();
-    const names = new Set();
-    const profiles = new Set();
-    for (const id of value.profiles) {
-        if (typeof id !== 'string' || !LIFECYCLE_ID.test(id) || profiles.has(id))
-            throw new Error('Workspace State returned an invalid desktop profile.');
-        profiles.add(id);
-    }
-    const workspaces = value.workspaces.map(workspace => {
-        const {id, name, desired, observed, phase, detail, windows, runtime, checkpoint} = workspace ?? {};
-        if (typeof id !== 'string' || !LIFECYCLE_ID.test(id) || ids.has(id) ||
-            typeof name !== 'string' || !name.trim() || /[\p{Cc}\p{Bidi_Control}]/u.test(name) ||
-            name.length > 512 || names.has(name.toLowerCase()) ||
-            ![...LIFECYCLE_STATES, 'unknown'].includes(desired) || !LIFECYCLE_OBSERVED.includes(observed) ||
-            !LIFECYCLE_PHASES.includes(phase) || typeof detail !== 'string' ||
-            (windows !== undefined && (!Number.isSafeInteger(windows) || windows < 0)) ||
-            !Array.isArray(runtime) || runtime.length > 128 || typeof checkpoint !== 'boolean')
-            throw new Error('Workspace State returned an invalid lifecycle row.');
+    const rows = workspaces.map(row => {
+        const {id, name, desired} = row ?? {};
+        check(typeof id === 'string' && LIFECYCLE_ID.test(id) && !ids.has(id) &&
+            typeof name === 'string' && name.trim() && name.length <= 512 &&
+            !/[\p{Cc}\p{Bidi_Control}]/u.test(name) && LIFECYCLE_STATES.includes(desired));
         ids.add(id);
-        names.add(name.toLowerCase());
-        const units = new Set();
-        const owned = runtime.map(unit => {
-            if (typeof unit?.id !== 'string' || !LIFECYCLE_ID.test(unit.id) || units.has(unit.id) ||
-                !['running', 'stopped', 'unknown'].includes(unit.state))
-                throw new Error('Workspace State returned an invalid runtime unit.');
-            units.add(unit.id);
-            // Missing or contradictory population evidence is not proof of a
-            // stopped/running unit; the UI must not promise released resources.
-            const populated = unit.measured?.populated;
-            const state = (unit.state === 'stopped' && populated === false) ||
-                (unit.state === 'running' && populated === true) ? unit.state : 'unknown';
-            return {id: unit.id, state, detail: workspaceMessage(unit.detail)};
-        });
-        return {id, name, desired, observed, phase, detail: workspaceMessage(detail),
-            windows: windows ?? null, runtime: owned, checkpoint};
+        return {id, name, desired};
     });
-    let profileWorkspaces = null;
-    if (value.profile_workspaces !== undefined) {
-        const members = value.profile_workspaces;
-        if (!members || typeof members !== 'object' || Array.isArray(members) ||
-            Object.keys(members).length !== profiles.size)
-            throw new Error('Workspace State returned invalid profile membership.');
-        profileWorkspaces = new Map();
-        for (const id of profiles) {
-            const list = members[id];
-            if (!Object.hasOwn(members, id) || !Array.isArray(list) || list.length > ids.size ||
-                list.some(workspace => !ids.has(workspace)) || new Set(list).size !== list.length)
-                throw new Error('Workspace State returned invalid profile membership.');
-            profileWorkspaces.set(id, [...list]);
-        }
+    const profileWorkspaces = new Map(profiles.map(id => {
+        check(typeof id === 'string' && LIFECYCLE_ID.test(id) && Array.isArray(members[id]) &&
+            members[id].every(workspace => ids.has(workspace)));
+        return [id, [...members[id]]];
+    }));
+    check(current === null || profileWorkspaces.has(current));
+    check(save === null || (Array.isArray(save?.notes) &&
+        (save.error === null || typeof save.error === 'string')));
+    return {
+        enabled: true, busy: value.busy, workspaces: rows, profiles: [...profileWorkspaces.keys()],
+        profileWorkspaces, currentProfile: current,
+        lastSave: {notes: normalizeNotes(save?.notes), error: workspaceMessage(save?.error)},
+    };
+}
+
+function normalizeSwitchStatus(value) {
+    const check = valid => {
+        if (!valid)
+            throw new Error('Workspace State returned an invalid switch report.');
+    };
+    check(value?.version === 1 && STATES.has(value.state) && Array.isArray(value.rows));
+    return {
+        state: value.state,
+        message: workspaceMessage(value.message),
+        startedAt: Date.parse(value.started_at),
+        rows: value.rows.slice(0, 128).map(row => {
+            check(STATES.has(row?.state));
+            return {
+                label: workspaceMessage(row.label), state: row.state, message: workspaceMessage(row.message),
+                fraction: row.total > 0 ? fraction(row.current / row.total) : null,
+                notes: normalizeNotes(row.notes),
+            };
+        }),
+    };
+}
+
+// What `wsctl lifecycle apply` ended with. Exit codes 0 and 3 are results;
+// everything else means that the system did not respond.
+function switchOutcome(code, stdout, stderr) {
+    let report = null;
+    try {
+        report = normalizeSwitchStatus(JSON.parse(stdout));
+    } catch {
+        // Judged below, together with the exit code.
     }
-    const currentProfile = value.current_profile;
-    if (currentProfile !== undefined && currentProfile !== null &&
-        (!profiles.has(currentProfile) || !value.enabled || value.busy || !workspaces.length ||
-            workspaces.some(row => row.phase !== 'idle' || !LIFECYCLE_STATES.includes(row.desired) ||
-                row.desired !== row.observed) ||
-            (profileWorkspaces && workspaces.some(row =>
-                profileWorkspaces.get(currentProfile).includes(row.id) !== (row.desired !== 'parked')))))
-        throw new Error('Workspace State returned an invalid current desktop profile.');
-    const historicalProfile = id => typeof id === 'string' && LIFECYCLE_ID.test(id) ? id : null;
-    return {enabled: value.enabled, busy: value.busy, compactWorkspaces: value.compact_workspaces === true,
-        profiles: [...profiles], profileWorkspaces, currentProfile, workspaces,
-        profileProgress: value.profile_progress === 1,
-        lastRequestedProfile: historicalProfile(value.last_requested_profile),
-        lastVerifiedProfile: historicalProfile(value.last_verified_profile)};
+    const result = code === 0 || code === 3;
+    let reason = '';
+    if (code === 124 || code === 137)
+        reason = 'Workspace State did not answer in time.';
+    else if (code === 127)
+        reason = 'Workspace State is not installed.';
+    else if (result && !report)
+        reason = 'Workspace State returned an unreadable result.';
+    else if (!result || report.state === 'failed')
+        reason = (report?.state === 'failed' && report.message) || commandError(stderr) ||
+            'Workspace State stopped without an answer.';
+    const notes = (report?.rows ?? []).filter(row => row.state === 'degraded')
+        .flatMap(row => row.notes.map(note => `${row.label}: ${note}`));
+    return {critical: reason && `The switch did not finish: ${reason}`, notes};
+}
+
+function lifecycleStateLabel(state) {
+    return state[0].toUpperCase() + state.slice(1);
 }
 
 // Of the profiles sharing an unparked workspace, the one whose Active and
-// Background members differ least. Presentation only: it never confirms one.
+// Background members differ least. Presentation only.
 function closestProfile(rows, profiles, profileWorkspaces) {
     const unparked = rows.filter(row => row.desired !== 'parked').map(row => row.id);
     let closest = null;
@@ -154,209 +148,6 @@ function closestProfile(rows, profiles, profileWorkspaces) {
         }
     }
     return closest;
-}
-
-function normalizeProfileProgress(value, requestId, profile, ids) {
-    const progress = value?.progress;
-    if (value?.version !== 1 || value.id !== profile || !progress ||
-        progress.version !== 1 || progress.request_id !== requestId ||
-        typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId) ||
-        typeof value.token !== 'string' || !/^[a-f0-9]{32}$/.test(value.token) ||
-        !value.targets || typeof value.targets !== 'object' || Array.isArray(value.targets) ||
-        Object.keys(value.targets).length !== ids.length ||
-        !ids.every(id => Object.hasOwn(value.targets, id) && LIFECYCLE_STATES.includes(value.targets[id])) ||
-        !value.outcomes || typeof value.outcomes !== 'object' || Array.isArray(value.outcomes))
-        return null;
-    const {workspace, phase, completed, total, current = null, count = null, elapsed_seconds: elapsed} = progress;
-    if ((workspace !== null && !ids.includes(workspace)) ||
-        typeof phase !== 'string' || !/^[a-z][a-z0-9-]{0,47}$/.test(phase) ||
-        !Number.isSafeInteger(completed) || total !== ids.length || total < 1 || completed < 0 || completed > total ||
-        !Number.isSafeInteger(elapsed) || elapsed < 0 ||
-        ((current !== null || count !== null) &&
-            (!Number.isSafeInteger(current) || !Number.isSafeInteger(count) || current < 0 || count < 0 || current > count)))
-        return null;
-    const outcomes = Object.entries(value.outcomes);
-    if (outcomes.length !== completed || outcomes.some(([id, receipt]) =>
-        !ids.includes(id) || !['verified', 'blocked', 'failed'].includes(receipt?.state) ||
-        receipt.desired !== value.targets[id]))
-        return null;
-    return {workspace, phase, completed, total, current, count, elapsed,
-        verified: outcomes.filter(([, receipt]) => receipt.state === 'verified').length,
-        blocked: outcomes.filter(([, receipt]) => receipt.state === 'blocked').length,
-        failed: outcomes.filter(([, receipt]) => receipt.state === 'failed').length};
-}
-
-function profileProgressText(progress, name, estimatedElapsed) {
-    const phases = {
-        planning: 'Checking profile plan',
-        'verifying-retained': 'Checking retained workspace',
-        'preparing-workspace': 'Preparing workspace',
-        checkpoint: 'Saving application state',
-        'closing-windows': 'Closing windows',
-        'stopping-processes': 'Stopping owned processes',
-        'stopping-external': 'Stopping external application',
-        'removing-slot': 'Removing workspace',
-        'inserting-slot': 'Creating workspace',
-        'restoring-applications': 'Restoring applications',
-        'placing-windows': 'Verifying window placement',
-        prioritizing: 'Updating resource priorities',
-        recovering: 'Recovering interrupted transition',
-        'verifying-workspace': 'Verifying workspace',
-        'verifying-profile': 'Verifying desktop profile',
-    };
-    const phase = Object.hasOwn(phases, progress.phase) ? phases[progress.phase] : 'Processing workspace';
-    const focus = name ? `${workspaceMessage(name)}: ${phase}` : phase;
-    const substeps = progress.count > 0 ? ` (${progress.current}/${progress.count})` : '';
-    const minutes = Math.floor(estimatedElapsed / 60);
-    const seconds = estimatedElapsed % 60;
-    const duration = minutes ? `${minutes}m ${seconds}s` : `${seconds}s`;
-    return `${focus}${substeps}\n${progress.completed}/${progress.total} processed · ${progress.verified} verified · ${progress.blocked} blocked · ${progress.failed} failed · ≈${duration} elapsed`;
-}
-
-function lifecycleStateLabel(state) {
-    return state[0].toUpperCase() + state.slice(1);
-}
-
-function lifecycleChanges(workspaces, desired, touched, profile) {
-    if (profile)
-        return [{profile, name: profile}];
-    return workspaces.filter(workspace => touched.has(workspace.id) &&
-        LIFECYCLE_STATES.includes(workspace.desired) && LIFECYCLE_STATES.includes(desired.get(workspace.id)) &&
-        (desired.get(workspace.id) !== workspace.desired || workspace.observed !== workspace.desired ||
-            workspace.phase !== 'idle')).map(workspace => ({id: workspace.id, name: workspace.name,
-        target: desired.get(workspace.id)})).sort((a, b) =>
-        LIFECYCLE_STATES.indexOf(b.target) - LIFECYCLE_STATES.indexOf(a.target));
-}
-
-function validLifecycleSlots(workspaces, names) {
-    return Array.isArray(names) && names.length > 0 &&
-        names.every(name => typeof name === 'string' && name.trim() && !/[\p{Cc}\p{Bidi_Control}]/u.test(name)) &&
-        new Set(names.map(name => name.toLowerCase())).size === names.length &&
-        !names.some(name => workspaces.some(workspace => workspace.name !== name &&
-            workspace.name.toLowerCase() === name.toLowerCase()));
-}
-
-function planLifecycleChanges(workspaces, changes, visibleNames, compactWorkspaces) {
-    const steps = changes.map(step => ({...step}));
-    const plan = {steps, error: '', replacementNames: []};
-    const byId = new Map(workspaces.map(workspace => [workspace.id, workspace]));
-    for (const step of steps) {
-        const workspace = byId.get(step.id);
-        // Same-session partial unparked state needs an explicit reconciliation.
-        if (!workspace || step.target === 'parked' || workspace.desired === 'parked' || workspace.phase !== 'idle' ||
-            workspace.observed !== 'partial')
-            continue;
-        if (step.target !== workspace.desired)
-            return {...plan, error: `Retry ${workspaceMessage(workspace.name)} in its current ${lifecycleStateLabel(workspace.desired)} state before changing it.`};
-        step.reconcile = true;
-    }
-    const parking = new Set(steps.filter(step => step.target === 'parked').map(step => step.name));
-    if (!compactWorkspaces || !parking.size)
-        return plan;
-    const targets = new Map(steps.map(step => [step.id, step.target]));
-    if (!workspaces.some(workspace => ['active', 'background'].includes(targets.get(workspace.id) ?? workspace.desired)))
-        return {...plan, error: 'Keep at least one workspace Active or Background before applying parking choices.'};
-    if (!validLifecycleSlots(workspaces, visibleNames))
-        return {...plan, error: 'Could not verify current GNOME workspaces. Reopen Manage and try again.'};
-    if (visibleNames.some(name => !parking.has(name)))
-        return plan;
-    const incoming = steps.filter(step => step.target !== 'parked' && !visibleNames.includes(step.name));
-    if (!incoming.length)
-        return {...plan, error: 'Choose an Active or Background replacement before parking the last visible workspace.'};
-    return {...plan, steps: [...incoming, ...steps.filter(step => !incoming.includes(step))],
-        replacementNames: incoming.map(step => step.name)};
-}
-
-function parseLifecycleReceipt(stdout, kind) {
-    try {
-        return JSON.parse(stdout);
-    } catch {
-        throw new Error(`Workspace State returned an invalid ${kind} receipt; the result is unconfirmed.`);
-    }
-}
-
-// Successful commands return a receipt; the follow-up list independently checks
-// whether those exact requested states still agree with actual observations.
-function verifyLifecycleSet(stdout, step) {
-    const receipt = parseLifecycleReceipt(stdout, 'transition');
-    if (receipt?.id !== step.id || receipt.desired !== step.target ||
-        receipt.observed !== step.target || (receipt.phase !== 'idle' &&
-            !(step.reconcile && receipt.phase === undefined)))
-        throw new Error('Workspace State returned an unverified transition receipt.');
-}
-
-function lifecycleProfileTargets(stdout, ids) {
-    const receipts = parseLifecycleReceipt(stdout, 'profile');
-    if (!receipts || Array.isArray(receipts) || typeof receipts !== 'object' ||
-        Object.keys(receipts).length !== ids.length)
-        throw new Error('Workspace State returned an incomplete profile receipt.');
-    return ids.map(id => {
-        const receipt = receipts[id];
-        if (receipt?.state !== 'verified' || !LIFECYCLE_STATES.includes(receipt.desired))
-            throw new Error('Workspace State returned an unverified profile receipt.');
-        return {id, target: receipt.desired};
-    });
-}
-
-function lifecycleProfileFailures(stdout, workspaces) {
-    if (stdout.length > 2 * 1024 * 1024)
-        return '';
-    let receipts;
-    try {
-        receipts = parseLifecycleReceipt(stdout, 'profile');
-    } catch {
-        return '';
-    }
-    if (!receipts || Array.isArray(receipts) || typeof receipts !== 'object' ||
-        Object.keys(receipts).length !== workspaces.length ||
-        !workspaces.every(({id}) => Object.hasOwn(receipts, id) &&
-            ['verified', 'failed', 'blocked'].includes(receipts[id]?.state) && LIFECYCLE_STATES.includes(receipts[id]?.desired)))
-        return '';
-    const failures = workspaces.filter(({id}) => receipts[id].state !== 'verified');
-    const details = failures.slice(0, 3).map(({id, name}) => {
-        const detail = workspaceMessage(receipts[id].detail);
-        const blocked = receipts[id].state === 'blocked';
-        return `${workspaceMessage(name)}: ${blocked ? 'Blocked. ' : ''}${detail || (blocked ? 'transition blocked' : 'transition failed')}`;
-    });
-    if (failures.length > details.length)
-        details.push(`${failures.length - details.length} additional failed workspaces; review the updated list.`);
-    return details.join(' · ');
-}
-
-// The flagged row is primary; without a flag the first row is, but only while it is on.
-function primaryWorkspace(workspaces) {
-    const flagged = workspaces.find(workspace => workspace.primary);
-    if (flagged)
-        return flagged;
-    return workspaces[0]?.state === 'on' ? workspaces[0] : undefined;
-}
-
-function defaultDesired(workspace, isPrimary = false) {
-    if (isPrimary)
-        return workspace.state === 'on';
-    return workspace.state === 'partial' ? workspace.target !== 'off' : workspace.state === 'on';
-}
-
-// Turn the dialog's wanted states into ordered steps: every off, then every on.
-// A partial row always needs a step. The primary workspace is never changed on
-// its own: it only turns on when the user explicitly asks for it.
-function workspaceChanges(workspaces, desired) {
-    const primary = primaryWorkspace(workspaces);
-    const off = [];
-    const on = [];
-    for (const workspace of workspaces) {
-        if (workspace === primary) {
-            if (workspace.state !== 'on' && desired.get(workspace.name) === true)
-                on.push({target: 'on', name: workspace.name});
-            continue;
-        }
-        const wanted = desired.get(workspace.name) ?? defaultDesired(workspace);
-        if (wanted && workspace.state !== 'on')
-            on.push({target: 'on', name: workspace.name});
-        else if (!wanted && workspace.state !== 'off')
-            off.push({target: 'off', name: workspace.name});
-    }
-    return [...off, ...on];
 }
 
 function fraction(value) {
@@ -377,10 +168,6 @@ function aggregateState(stages) {
         return 'failed';
     if (states.includes('running'))
         return 'running';
-    if (states.includes('waiting'))
-        return 'waiting';
-    if (states.includes('pending'))
-        return 'pending';
     if (states.includes('degraded'))
         return 'degraded';
     if (states.every(state => state === 'skipped'))
@@ -404,6 +191,7 @@ function groupStages(stages) {
                 groupId: stage.groupId,
                 children: [],
                 events: [],
+                notes: [],
             };
             groups.set(stage.groupId, group);
             jobs.push(group);
@@ -418,9 +206,8 @@ function groupStages(stages) {
         ) / group.children.length;
         const finished = group.children.filter(child => TERMINAL_STATES.has(child.state)).length;
         const active = group.children.find(child => child.state === 'failed') ||
-            group.children.find(child => child.state === 'running') ||
-            group.children.find(child => child.state === 'waiting') ||
-            group.children.find(child => child.state === 'pending');
+            group.children.find(child => child.state === 'running');
+        group.notes = normalizeNotes(group.children.flatMap(child => child.notes));
         group.message = `${finished}/${group.children.length} steps complete`;
         if (active)
             group.message += ` · ${active.name}: ${active.message}`;
@@ -533,6 +320,7 @@ function normaliseStatus(raw) {
             fraction: explicitFraction ?? countedFraction,
             groupId: text(input.group_id) || null,
             groupLabel: text(input.group_label),
+            notes: normalizeNotes(input.notes),
             events,
         };
     });
@@ -571,7 +359,8 @@ function elapsedSince(isoTimestamp) {
 }
 
 function displayState(value) {
-    return value.charAt(0).toUpperCase() + value.slice(1);
+    return {running: 'In progress', ready: 'Ready', degraded: 'Incomplete',
+        failed: 'Failed', skipped: 'Skipped'}[value];
 }
 
 function eventTime(value) {
@@ -742,7 +531,7 @@ function hudBounds(workArea, scaleFactor) {
 
 
 export {
-    STATUS_DIRECTORY, STATUS_FILENAME, ALERTS_FILENAME, GC_STATUS_FILENAME,
+    STATUS_DIRECTORY, STATUS_FILENAME, SWITCH_STATUS_FILENAME, ALERTS_FILENAME, GC_STATUS_FILENAME,
     DISMISSED_FILENAME, SESSION_MANAGER_NAME, DBUS_NAME, DBUS_PATH, DBUS_INTERFACE,
     STATES, TERMINAL_STATES, STALE_STARTUP_PRESENTATION_MS, GC_STALE_AFTER_MS,
     GC_FUTURE_TOLERANCE_MS, GC_MAX_STATUS_BYTES, GC_MAX_PROFILES, GC_STATES,
@@ -751,8 +540,7 @@ export {
     normaliseStatus, elapsedSince, displayState, eventTime, stateIcon,
     overallFraction, normalizeAlerts, safeGcName, gcTimestamp,
     normalizeGcProfiles, gcProfilePresentation, gcEventTime, hudBounds,
-    normalizeWorkspaceList, workspaceMessage, commandError, primaryWorkspace, defaultDesired, workspaceChanges,
-    LIFECYCLE_STATES, normalizeLifecycleList, lifecycleStateLabel, lifecycleChanges, closestProfile,
-    validLifecycleSlots, planLifecycleChanges, verifyLifecycleSet, lifecycleProfileTargets, lifecycleProfileFailures,
-    PROFILE_PROGRESS_FILENAME, PROFILE_PROGRESS_MAX_BYTES, normalizeProfileProgress, profileProgressText,
+    workspaceMessage, commandError, normalizeNotes,
+    LIFECYCLE_STATES, normalizeLifecycleList, normalizeSwitchStatus, switchOutcome,
+    lifecycleStateLabel, closestProfile,
 };

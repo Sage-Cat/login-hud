@@ -144,16 +144,14 @@ class LoginHud extends St.Widget {
         this._status = status;
         this._transportNotice = '';
         this._kicker.text = 'SESSION / STARTUP TELEMETRY';
-        this._title.text = status.cancelled || status.operationState === 'cancelled'
-            ? 'Restoration stopped'
-            : status.overallState === 'failed'
-            ? 'Session startup needs attention'
-            : status.overallState === 'degraded'
-                ? 'Session systems ready with safe fallbacks'
-            : TERMINAL_STATES.has(status.overallState)
-                ? 'Session systems ready'
-                : 'Restoring workspace';
-        this._overall.text = status.cancelled || status.operationState === 'cancelled'
+        const stopped = status.cancelled || status.operationState === 'cancelled';
+        this._title.text = stopped ? 'Restoration stopped' : {
+            failed: 'Startup did not finish',
+            degraded: 'Ready, but some steps did not happen',
+            ready: 'Ready', skipped: 'Ready',
+        }[status.overallState] ?? 'Restoring workspace';
+        this._title.style_class = `login-hud-title login-hud-title-${status.overallState}`;
+        this._overall.text = stopped
             ? 'Restoration stopped. Applications already opened are preserved; remaining restoration work was cancelled.'
             : status.overallMessage;
         this._overallProgress = overallFraction(status.stages);
@@ -498,6 +496,14 @@ class LoginHud extends St.Widget {
                 style_class: 'login-hud-row-message',
                 text: stage.message,
             }));
+        }
+
+        // Steps that surely did not happen stay visible without expanding.
+        for (const note of stage.notes) {
+            const line = new St.Label({style_class: 'login-hud-note', text: note});
+            line.clutter_text.line_wrap = true;
+            line.clutter_text.ellipsize = 0;
+            row.add_child(line);
         }
 
         if (stage.fraction !== null) {

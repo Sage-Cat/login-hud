@@ -220,6 +220,25 @@
     color: #ffc45e;
 }
 
+.login-hud-row-degraded {
+    border-color: rgba(255, 196, 94, 0.5);
+    background-color: rgba(190, 140, 40, 0.14);
+}
+
+.login-hud-note {
+    margin-left: 44px;
+    color: #ffd28a;
+    font-size: 10pt;
+}
+
+.login-hud-title-degraded {
+    color: #ffc45e;
+}
+
+.login-hud-title-failed {
+    color: #ff8793;
+}
+
 .login-hud-row-failed {
     border-color: rgba(255, 106, 120, 0.52);
     background-color: rgba(181, 46, 61, 0.17);
@@ -448,6 +467,41 @@
     height: 7px;
     border-radius: 4px;
     background-color: #e95420;
+}
+
+.workspace-manage-report-scroll {
+    margin-top: 8px;
+}
+
+.workspace-manage-report {
+    spacing: 4px;
+    max-width: 38em;
+}
+
+.workspace-manage-progress-line {
+    font-size: 9pt;
+}
+
+.workspace-manage-note,
+.workspace-manage-critical {
+    padding: 5px 10px;
+    border-radius: 6px;
+    border-left: 3px solid #e5a50a;
+    background-color: rgba(229, 165, 10, 0.20);
+    font-size: 10pt;
+}
+
+.workspace-manage-critical {
+    border-left-color: #e01b24;
+    background-color: rgba(224, 27, 36, 0.20);
+}
+
+.workspace-result-note {
+    color: #f5c211;
+}
+
+.workspace-result-critical {
+    color: #ff7b63;
 }
 
 .workspace-manage-profiles,
