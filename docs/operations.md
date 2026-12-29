@@ -112,16 +112,17 @@ of activation. Release bundles stamp `buildInfo.js` with the source revision.
 
 | Symptom | Check or action |
 | --- | --- |
-| No startup panel | Confirm the coordinator is running and published a valid current-session status; `show_startup_hud: false`, an existing dismissal, or a completed report older than five minutes can intentionally hide it. |
+| No startup panel | Confirm that `wsctl-lifecycle-restore.service` ran and published a valid current-session status; `show_startup_hud: false`, an existing dismissal, or a completed report older than five minutes can intentionally hide it. |
 | Old appearance after upgrade | Compare running `GetState` build with the installed release; log out and back in to activate changed Wayland modules. |
 | Important/cleanup tab says unavailable | Inspect the corresponding producer. Do not treat an absent heartbeat or incomplete scan as healthy. |
 | A large activity log does not fit | Scroll the job list. The header and action area remain outside that scroll area. Monitor/work-area/scale changes recalculate layout. |
 
-Useful read-only coordinator diagnostics:
+Read-only diagnostics of the restore at login and of the final save:
 
 ```sh
-systemctl --user status wsctl-gnome-session.service
-journalctl --user -u wsctl-gnome-session.service -b --no-pager
+systemctl --user status wsctl-lifecycle-restore.service wsctl-lifecycle-shutdown.service
+journalctl --user -b --no-pager \
+  -u wsctl-lifecycle-restore.service -u wsctl-lifecycle-shutdown.service
 ```
 
 Runtime reports and logs may contain personal application information. Review
